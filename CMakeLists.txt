@@ -1,123 +1,162 @@
-cmake_minimum_required(VERSION 3.10.0)
+cmake_minimum_required(VERSION 3.16...3.30)
 
+# ──────────────────────────────────────────────────────────────
+# Colors (keep your style)
+# ──────────────────────────────────────────────────────────────
 if(NOT WIN32)
-  string(ASCII 27 Esc)
-  SET(ColourReset "${Esc}[m")
-  SET(ColourBold  "${Esc}[1m")
-  SET(Red         "${Esc}[31m")
-  SET(Green       "${Esc}[32m")
-  SET(Yellow      "${Esc}[33m")
-  SET(Blue        "${Esc}[34m")
-  SET(Magenta     "${Esc}[35m")
-  SET(Cyan        "${Esc}[36m")
-  SET(White       "${Esc}[37m")
-  SET(BoldRed     "${Esc}[1;31m")
-  SET(BoldGreen   "${Esc}[1;32m")
-  SET(BoldYellow  "${Esc}[1;33m")
-  SET(BoldBlue    "${Esc}[1;34m")
-  SET(BoldMagenta "${Esc}[1;35m")
-  SET(BoldCyan    "${Esc}[1;36m")
-  SET(BoldWhite   "${Esc}[1;37m")
+    string(ASCII 27 Esc)
+    set(ColourReset "${Esc}[m")
+    set(ColourBold  "${Esc}[1m")
+    set(Red         "${Esc}[31m")
+    set(Green       "${Esc}[32m")
+    set(Yellow      "${Esc}[33m")
+    set(Blue        "${Esc}[34m")
+    set(Magenta     "${Esc}[35m")
+    set(Cyan        "${Esc}[36m")
+    set(White       "${Esc}[37m")
+    set(BoldRed     "${Esc}[1;31m")
+    set(BoldGreen   "${Esc}[1;32m")
+    set(BoldYellow  "${Esc}[1;33m")
+    set(BoldBlue    "${Esc}[1;34m")
+    set(BoldMagenta "${Esc}[1;35m")
+    set(BoldCyan    "${Esc}[1;36m")
+    set(BoldWhite   "${Esc}[1;37m")
 endif()
 
-if ( ${CMAKE_SOURCE_DIR} STREQUAL ${CMAKE_BINARY_DIR} )
-message ("${Red} In-source builds not allowed! Create a build directory and run CMake from there.  ${ColourReset}")
-message( FATAL_ERROR "In-source builds not allowed! Create a build directory and run CMake from there. " )
-exit(1)
+# Prevent in-source builds
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+    message(FATAL_ERROR "${Red}In-source builds not allowed! Create a build directory.${ColourReset}")
 endif()
 
-SET (__APP__VERSION__ "1.0.0")
-add_definitions( -D__APP__VERSION__="${__APP__VERSION__}")
-project(DE_YOLO_AI_GENERIC VERSION ${__APP__VERSION__})
+# ──────────────────────────────────────────────────────────────
+# Project & C++ standard
+# ──────────────────────────────────────────────────────────────
+project(DE_YOLO_AI_GENERIC VERSION 1.0.0 LANGUAGES CXX)
 
-SET (CMAKE_C_COMPILER /usr/bin/gcc)
-SET (CMAKE_CXX_COMPILER /usr/bin/g++)
+set(CMAKE_CXX_STANDARD          17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS        OFF)
 
-SET(CMAKE_CXX_STANDARD 17)
-SET(CMAKE_CXX_STANDARD_REQUIRED True)
+# ──────────────────────────────────────────────────────────────
+# Options
+# ──────────────────────────────────────────────────────────────
+option(USE_ONNX_GPU "Enable ONNX Runtime CUDA support" ON)
+option(DDEBUG       "Enable detailed debug output"     OFF)
 
+# ──────────────────────────────────────────────────────────────
+# Dependencies
+# ──────────────────────────────────────────────────────────────
 find_package(Threads REQUIRED)
+find_package(OpenCV 4 REQUIRED)
 
-find_package(OpenCV 4.5 REQUIRED)
-message(STATUS "OpenCV_INCLUDE_DIRS found: ${OpenCV_INCLUDE_DIRS}")
+message(STATUS "OpenCV version: ${OpenCV_VERSION}")
+message(STATUS "OpenCV include dirs: ${OpenCV_INCLUDE_DIRS}")
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-SET(CMAKE_BUILD_TYPE DEBUG)
-ENDIF()
+# ──────────────────────────────────────────────────────────────
+# ONNX Runtime (force 1.18.1 GPU for CUDA 11.8)
+# ──────────────────────────────────────────────────────────────
+set(ONNXRUNTIME_ROOT "/opt/onnxruntime-gpu-1.18.1")
 
-message ("${Yellow}=========================================================================${ColourReset}")
-message ("CMAKE_C_COMPILER: "  ${CMAKE_C_COMPILER})
-message ("CMAKE_CXX_COMPILER: " ${CMAKE_CXX_COMPILER})
-
-IF(CMAKE_BUILD_TYPE MATCHES DEBUG)
-message("CMAKE_BUILD_TYPE: ${BoldYellow} DEBUG ${ColourReset}")
-ELSEIF (CMAKE_BUILD_TYPE MATCHES RELEASE)
-message("CMAKE_BUILD_TYPE: ${BoldGreen} RELEASE ${ColourReset}")
-ENDIF()
-
-add_compile_options(
-  -Wno-return-type 
-  -Wno-address-of-packed-member
-  -Werror=unused-variable
-  -Werror=unused-result
-  $<$<CONFIG:DEBUG>:-g3>
-  $<$<CONFIG:DEBUG>:-Og>
-  $<$<CONFIG:RELEASE>:-O2>
-  $<$<CONFIG:RELEASE>:-Werror=parentheses>
+find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_c_api.h
+    PATHS ${ONNXRUNTIME_ROOT}/include
+    NO_DEFAULT_PATH
 )
 
-add_compile_definitions(
-    $<$<CONFIG:DEBUG>:DEBUG>
-    $<$<CONFIG:RELEASE>:RELEASE>
+find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime
+    PATHS ${ONNXRUNTIME_ROOT}/lib
+    NO_DEFAULT_PATH
 )
 
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--no-export-dynamic")
-
-SET(OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/bin)
-file(MAKE_DIRECTORY ${OUTPUT_DIRECTORY})
-SET(EXECUTABLE_OUTPUT_PATH ${OUTPUT_DIRECTORY})
-
-file(GLOB folder_src "./src/*.cpp")
-file(GLOB folder_helpers "./src/helpers/*.cpp")
-file(GLOB folder_common "./src/de_common/de_databus/*.cpp")
-file(GLOB folder_yolo_generic "./src/yolo_generic/*.cpp")
-
-option(DDEBUG "Detailed Debug" OFF)
-
-set(files ${folder_src} ${folder_common} ${folder_yolo_generic} ${folder_helpers})
-
-include_directories(${OpenCV_INCLUDE_DIRS})
-
-set(ONNXRUNTIME_ROOT_PATH "/home/mhefny/TDisk_6T/Work/ai_yolo/lib/onnxruntime")
-include_directories(${ONNXRUNTIME_ROOT_PATH}/include)
-link_directories(${ONNXRUNTIME_ROOT_PATH}/lib)
-
-add_executable(de_yolo_generic ${files})
-
-target_compile_definitions(de_yolo_generic PRIVATE
-    $<$<BOOL:${DDEBUG}>:DDEBUG>
+find_library(ONNXRUNTIME_PROVIDERS_CUDA
+    NAMES onnxruntime_providers_cuda
+    PATHS ${ONNXRUNTIME_ROOT}/lib
+    NO_DEFAULT_PATH
 )
 
-target_link_libraries(de_yolo_generic ${OpenCV_LIBS})
-target_link_libraries(de_yolo_generic Threads::Threads)
-target_link_libraries(de_yolo_generic onnxruntime)
+if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIBRARY AND ONNXRUNTIME_PROVIDERS_CUDA)
+    set(ONNXRUNTIME_FOUND TRUE)
+    add_compile_definitions(ONNX_RUNTIME_AVAILABLE USE_ONNX_GPU)
+    message(STATUS "Using ONNX Runtime GPU 1.18.1 at: ${ONNXRUNTIME_ROOT}")
+    message(STATUS "  Include: ${ONNXRUNTIME_INCLUDE_DIR}")
+    message(STATUS "  Lib:     ${ONNXRUNTIME_LIBRARY}")
+    message(STATUS "  CUDA EP: ${ONNXRUNTIME_PROVIDERS_CUDA}")
+else()
+    message(FATAL_ERROR "ONNX Runtime 1.18.1 GPU not found in ${ONNXRUNTIME_ROOT}")
+endif()
 
-set_target_properties(de_yolo_generic 
-                PROPERTIES 
-                    OUTPUT_NAME "de_yolo_generic"
-                    SUFFIX ".so"
-                )
+# ──────────────────────────────────────────────────────────────
+# Sources (non-recursive GLOB – fast & reliable)
+# ──────────────────────────────────────────────────────────────
+file(GLOB SOURCES
+    "src/*.cpp"
+    "src/helpers/*.cpp"
+    "src/de_common/de_databus/*.cpp"
+    "src/yolo_generic/*.cpp"
+)
+
+# ──────────────────────────────────────────────────────────────
+# Target – SHARED library (.so)
+# ──────────────────────────────────────────────────────────────
+add_executable(de_yolo_generic ${SOURCES})
+
+target_include_directories(de_yolo_generic
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${OpenCV_INCLUDE_DIRS}
+        ${ONNXRUNTIME_INCLUDE_DIR}
+)
+
+# Link them (very important – providers_cuda must be explicit)
+target_link_libraries(de_yolo_generic PRIVATE
+    ${ONNXRUNTIME_LIBRARY}
+    ${ONNXRUNTIME_PROVIDERS_CUDA}
+    ${OpenCV_LIBS}
+    Threads::Threads
+)
+
+# Critical for runtime library finding
+set_target_properties(de_yolo_generic PROPERTIES
+    BUILD_RPATH   "${ONNXRUNTIME_ROOT}/lib"
+    INSTALL_RPATH "${ONNXRUNTIME_ROOT}/lib"
+)
+
+# ──────────────────────────────────────────────────────────────
+# Compile & optimization flags
+# ──────────────────────────────────────────────────────────────
+target_compile_definitions(de_yolo_generic
+    PRIVATE
+        $<$<BOOL:${DDEBUG}>:DDEBUG>
+        $<$<CONFIG:DEBUG>:DEBUG>
+        $<$<CONFIG:RELEASE>:RELEASE>
+        __APP__VERSION__=\"${PROJECT_VERSION}\"
+)
 
 target_compile_options(de_yolo_generic
     PRIVATE
-        -Wall
-        -Wno-return-type-c-linkage
+        -Wall -Wextra
+        -Wno-unused-parameter
+        $<$<CONFIG:DEBUG>:-g3 -Og>
+        $<$<CONFIG:RELEASE>:-O3 -march=native -mtune=native>
 )
 
-if (DDEBUG)
-    message(STATUS "${Red}Option DDEBUG is ENABLED.${ColourReset}")
-endif()
+# Output directory = bin/
+set_target_properties(de_yolo_generic PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin"
+)
 
-configure_file(de_yolo_ai_generic.config.module.json ${OUTPUT_DIRECTORY}/de_yolo_ai_generic.config.module.json COPYONLY)
+# Copy config
+configure_file(
+    de_yolo_ai_generic.config.module.json
+    "${PROJECT_SOURCE_DIR}/bin/de_yolo_ai_generic.config.module.json"
+    COPYONLY
+)
 
-message ("${Yellow}=========================================================================${ColourReset}")
+# ──────────────────────────────────────────────────────────────
+# Summary
+# ──────────────────────────────────────────────────────────────
+message(STATUS "")
+message(STATUS "${Yellow}===================================================${ColourReset}")
+message(STATUS "Build type           : ${CMAKE_BUILD_TYPE}")
+message(STATUS "ONNX Runtime support : ${ONNXRUNTIME_FOUND} (GPU=${USE_ONNX_GPU})")
+message(STATUS "OpenCV               : ${OpenCV_VERSION}")
+message(STATUS "${Yellow}===================================================${ColourReset}")

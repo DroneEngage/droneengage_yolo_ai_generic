@@ -2,11 +2,14 @@
 #define YOLO_GENERIC_DETECTOR_H
 
 #include <opencv2/opencv.hpp>
-#include <onnxruntime_cxx_api.h>
 #include <string>
 #include <vector>
 #include <set>
 #include <memory>
+
+#ifdef ONNX_RUNTIME_AVAILABLE
+#include <onnxruntime_c_api.h>
+#endif
 
 #include "yolo_generic_callback.hpp"
 #include "../helpers/json_nlohmann.hpp"
@@ -58,18 +61,15 @@ public:
 
 private:
     void processFrame(cv::Mat& frame);
-    void preprocessFrame(const cv::Mat& frame, std::vector<float>& input_tensor_values);
-    void postprocessOutput(float* output_raw, const std::vector<int64_t>& shape, 
-                          cv::Mat& frame, const cv::Size& original_size);
-    void drawDetections(cv::Mat& frame, const std::vector<cv::Rect>& boxes,
-                       const std::vector<float>& confidences, const std::vector<int>& class_ids,
-                       const std::vector<int>& indices);
-    void drawCornerTriangles(cv::Mat& frame, const cv::Rect& box, const cv::Scalar& color);
-    void sendDetectionResults(const std::vector<cv::Rect>& boxes,
-                             const std::vector<float>& confidences, 
-                             const std::vector<int>& class_ids,
-                             const std::vector<int>& indices,
-                             const cv::Size& frame_size);
+
+#ifdef ONNX_RUNTIME_AVAILABLE
+private:
+    bool initONNXRuntime();
+    void cleanupONNXRuntime();
+    cv::Mat preprocessFrame(const cv::Mat& frame);
+    std::vector<Json_de> postprocessOutput(OrtValue** outputs, int output_count, int original_width, int original_height);
+    std::vector<int> nmsBoxes(const std::vector<cv::Rect>& boxes, const std::vector<float>& scores, float nms_threshold);
+#endif
 
 private:
     bool m_exit_thread = true;
@@ -86,20 +86,27 @@ private:
     
     CCallBack_YOLOGeneric* m_callback = nullptr;
     
-    std::unique_ptr<Ort::Env> m_ort_env;
-    std::unique_ptr<Ort::Session> m_ort_session;
-    std::unique_ptr<Ort::SessionOptions> m_session_options;
-    
     cv::VideoCapture m_video_capture;
     cv::VideoWriter m_video_writer;
     int m_video_fd = -1;
     bool m_virtual_device_opened = false;
+
+#ifdef ONNX_RUNTIME_AVAILABLE
+    // ONNX Runtime components
+    OrtEnv* m_ort_env = nullptr;
+    OrtSession* m_ort_session = nullptr;
+    OrtSessionOptions* m_session_options = nullptr;
+    std::vector<const char*> m_input_names;
+    std::vector<const char*> m_output_names;
+    std::vector<std::vector<int64_t>> m_input_shapes;
+    std::vector<std::vector<int64_t>> m_output_shapes;
     
-    const int INPUT_WIDTH = 640;
-    const int INPUT_HEIGHT = 640;
-    const float CONF_THRESHOLD = 0.5f;
-    const float NMS_THRESHOLD = 0.4f;
-    const int NUM_CLASSES = 80;
+    // YOLO specific parameters
+    float m_confidence_threshold = 0.5f;
+    float m_nms_threshold = 0.4f;
+    int m_input_width = 640;
+    int m_input_height = 640;
+#endif
 };
 
 }

@@ -3,11 +3,14 @@
 #include <thread>
 #include <chrono>
 #include <sstream>
+#include <numeric>
+#include <fstream>
+#include <vector>
+#include <string>
 #include "../helpers/colors.hpp"
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/messages.hpp"
 #include "yolo_generic_detector.hpp"
-
 using namespace de::yolo_generic;
 
 bool CYOLOGenericDetector::init(const std::string& cam_path, const std::string& onnx_model_path,
@@ -21,25 +24,19 @@ bool CYOLOGenericDetector::init(const std::string& cam_path, const std::string& 
     m_callback = callback;
     m_exit_thread = false;
 
-    try
-    {
-        m_ort_env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "YOLO_Generic");
-        m_session_options = std::make_unique<Ort::SessionOptions>();
-        m_session_options->SetIntraOpNumThreads(1);
-        m_session_options->SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-
-        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Loading ONNX model: " << _INFO_CONSOLE_TEXT 
-                  << m_onnx_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
-
-        m_ort_session = std::make_unique<Ort::Session>(*m_ort_env, m_onnx_model_path.c_str(), *m_session_options);
-
-        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "ONNX model loaded successfully" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    }
-    catch (const Ort::Exception& e)
-    {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "ONNX Runtime error: " << e.what() << _NORMAL_CONSOLE_TEXT_ << std::endl;
+#ifdef ONNX_RUNTIME_AVAILABLE
+    std::cout << _INFO_CONSOLE_TEXT << "Initializing ONNX Runtime support... " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    
+    if (!initONNXRuntime()) {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize ONNX Runtime. YOLO detection will be disabled." << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return false;
     }
+    
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "ONNX Runtime initialized successfully. " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+#else
+    std::cout << _INFO_CONSOLE_TEXT << "ONNX Runtime support not available. " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    std::cout << _INFO_CONSOLE_TEXT << "YOLO detection functionality is disabled. " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+#endif
 
     // Try opening camera via V4L2 backend first, then fallback to index
     std::cout << _INFO_CONSOLE_TEXT << "Opening source video device: " << _LOG_CONSOLE_BOLD_TEXT 
@@ -75,6 +72,12 @@ bool CYOLOGenericDetector::init(const std::string& cam_path, const std::string& 
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Video capture initialized: " << _INFO_CONSOLE_TEXT 
               << m_source_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
+    // Configure camera for optimal performance: 640x480 @ 30 FPS
+    m_video_capture.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M','J','P','G'));
+    m_video_capture.set(cv::CAP_PROP_FRAME_WIDTH, 640);
+    m_video_capture.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
+    m_video_capture.set(cv::CAP_PROP_FPS, 30);
+
     // Initialize video writer for output device
     // Read one frame to stabilize capture properties in case camera doesn't expose caps yet
     {
@@ -91,8 +94,8 @@ bool CYOLOGenericDetector::init(const std::string& cam_path, const std::string& 
     }
     if (fps <= 0) fps = 30.0; // Default FPS if not available
 
-    std::cout << _INFO_CONSOLE_TEXT << "Video properties: " << width << "x" << height 
-              << " @ " << fps << " FPS" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Camera configured: " << _INFO_CONSOLE_TEXT 
+              << width << "x" << height << " @ " << fps << " FPS" << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     // Use GStreamer pipeline for v4l2loopback output when writing to /dev/videoX
     bool writer_ok = false;
@@ -127,6 +130,7 @@ bool CYOLOGenericDetector::init(const std::string& cam_path, const std::string& 
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Video writer initialized: " << _INFO_CONSOLE_TEXT 
               << m_output_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
+
     return true;
 }
 
@@ -134,6 +138,10 @@ bool CYOLOGenericDetector::uninit()
 {
     m_exit_thread = true;
     m_is_detection_active = false;
+
+#ifdef ONNX_RUNTIME_AVAILABLE
+    cleanupONNXRuntime();
+#endif
 
     if (m_video_capture.isOpened())
     {
@@ -145,9 +153,6 @@ bool CYOLOGenericDetector::uninit()
         m_video_writer.release();
     }
 
-    m_ort_session.reset();
-    m_session_options.reset();
-    m_ort_env.reset();
 
     return true;
 }
@@ -191,27 +196,114 @@ void CYOLOGenericDetector::processFrame(cv::Mat& frame)
 {
     try
     {
-        cv::Size original_size = frame.size();
-        std::vector<float> input_tensor_values(1 * 3 * INPUT_WIDTH * INPUT_HEIGHT);
+#ifdef ONNX_RUNTIME_AVAILABLE
+        std::vector<Json_de> detections;
+#endif
+#ifdef ONNX_RUNTIME_AVAILABLE
+        if (m_ort_session != nullptr)
+        {
+            // Preprocess frame for YOLO
+            cv::Mat processed_frame = preprocessFrame(frame);
 
-        preprocessFrame(frame, input_tensor_values);
+            cv::Mat float_img;
+            processed_frame.convertTo(float_img, CV_32FC3, 1.0 / 255.0);
 
-        auto memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-        std::vector<int64_t> input_shape = {1, 3, INPUT_WIDTH, INPUT_HEIGHT};
+            std::vector<float> input_tensor_values(1 * 3 * m_input_height * m_input_width);
+            std::vector<cv::Mat> channels(3);
+            for (int i = 0; i < 3; ++i) {
+                channels[i] = cv::Mat(m_input_height, m_input_width, CV_32FC1,
+                                      input_tensor_values.data() + (i * m_input_height * m_input_width));
+            }
+            cv::split(float_img, channels);
 
-        Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
-            memory_info, input_tensor_values.data(), input_tensor_values.size(),
-            input_shape.data(), input_shape.size());
-
-        const char* input_names[] = {"images"};
-        const char* output_names[] = {"output0"};
-
-        auto output_tensors = m_ort_session->Run(Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1);
-
-        float* output_raw = output_tensors[0].GetTensorMutableData<float>();
-        auto shape = output_tensors[0].GetTensorTypeAndShapeInfo().GetShape();
-
-        postprocessOutput(output_raw, shape, frame, original_size);
+            // Run inference (simplified version)
+            const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+            if (ort_api == nullptr) {
+                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to get ONNX Runtime API" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                return;
+            }
+            
+            OrtMemoryInfo* memory_info;
+            OrtStatus* status = ort_api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory_info);
+            if (status != nullptr) {
+                ort_api->ReleaseStatus(status);
+                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create memory info" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                return;
+            }
+            
+            OrtValue* input_tensor = nullptr;
+            std::vector<int64_t> input_shape = {1, 3, m_input_height, m_input_width};
+            status = ort_api->CreateTensorWithDataAsOrtValue(memory_info, input_tensor_values.data(), 
+                                                         input_tensor_values.size() * sizeof(float), 
+                                                         input_shape.data(), input_shape.size(), 
+                                                         ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input_tensor);
+            
+            ort_api->ReleaseMemoryInfo(memory_info);
+            
+            if (status != nullptr || input_tensor == nullptr) {
+                ort_api->ReleaseStatus(status);
+                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create input tensor" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                return;
+            }
+            
+            // Run inference
+            OrtValue* output_tensors[1] = {nullptr};
+            status = ort_api->Run(m_ort_session, nullptr, m_input_names.data(), &input_tensor, 1, 
+                                  m_output_names.data(), 1, output_tensors);
+            
+            ort_api->ReleaseValue(input_tensor);
+            
+            if (status != nullptr) {
+                ort_api->ReleaseStatus(status);
+                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to run inference" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                return;
+            }
+            
+            // Post-process results
+            detections = postprocessOutput(output_tensors, 1, frame.cols, frame.rows);
+            
+            // Cleanup
+            for (int i = 0; i < 1; ++i) {
+                if (output_tensors[i] != nullptr) {
+                    ort_api->ReleaseValue(output_tensors[i]);
+                }
+            }
+            
+            // Send detections via callback
+            if (!detections.empty() && m_callback != nullptr) {
+                m_callback->onTrack(detections);
+                
+                // Send best object
+                if (!detections.empty()) {
+                    m_callback->onBestObject(detections[0]);
+                }
+            }
+            
+            // Draw detections on frame
+            for (const auto& detection : detections) {
+                if (detection.contains("x") && detection.contains("y") && 
+                    detection.contains("w") && detection.contains("h")) {
+                    int x = detection["x"];
+                    int y = detection["y"];
+                    int w = detection["w"];
+                    int h = detection["h"];
+                    
+                    cv::rectangle(frame, cv::Point(x, y), cv::Point(x + w, y + h), cv::Scalar(0, 255, 0), 2);
+                    
+                    if (detection.contains("class_name")) {
+                        std::string label = detection["class_name"];
+                        float confidence = detection["confidence"];
+                        std::string text = label + " " + std::to_string(confidence).substr(0, 4);
+                        cv::putText(frame, text, cv::Point(x, y - 10), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 0), 1);
+                    }
+                }
+            }
+        }
+        else
+#endif
+        {
+            // No ONNX Runtime available - just pass through
+        }
         
         // Write processed frame to output device
         if (m_video_writer.isOpened())
@@ -219,190 +311,16 @@ void CYOLOGenericDetector::processFrame(cv::Mat& frame)
             m_video_writer.write(frame);
         }
     }
-    catch (const Ort::Exception& e)
+    catch (const std::exception& e)
     {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Inference error: " << e.what() << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Frame processing error: " << e.what() << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
 }
 
-void CYOLOGenericDetector::preprocessFrame(const cv::Mat& frame, std::vector<float>& input_tensor_values)
-{
-    cv::Mat resized, float_img;
-    cv::resize(frame, resized, cv::Size(INPUT_WIDTH, INPUT_HEIGHT));
-    cv::cvtColor(resized, resized, cv::COLOR_BGR2RGB);
-    resized.convertTo(float_img, CV_32FC3, 1.0 / 255.0);
 
-    std::vector<cv::Mat> channels(3);
-    for (int i = 0; i < 3; ++i)
-    {
-        channels[i] = cv::Mat(INPUT_HEIGHT, INPUT_WIDTH, CV_32FC1, input_tensor_values.data() + (i * INPUT_WIDTH * INPUT_HEIGHT));
-    }
-    cv::split(float_img, channels);
-}
 
-void CYOLOGenericDetector::postprocessOutput(float* output_raw, const std::vector<int64_t>& shape,
-                                             cv::Mat& frame, const cv::Size& original_size)
-{
-    cv::Mat output_mat(shape[1], shape[2], CV_32FC1, output_raw);
-    cv::Mat output_transposed = output_mat.t();
 
-    std::vector<cv::Rect> boxes;
-    std::vector<float> confidences;
-    std::vector<int> class_ids;
 
-    for (int i = 0; i < output_transposed.rows; ++i)
-    {
-        cv::Mat classes_scores = output_transposed.row(i).colRange(4, shape[1]);
-        cv::Point class_id_point;
-        double score;
-        cv::minMaxLoc(classes_scores, nullptr, &score, nullptr, &class_id_point);
-
-        if (score > CONF_THRESHOLD)
-        {
-            if (!m_allowed_class_indices.empty() && 
-                m_allowed_class_indices.find(class_id_point.x) == m_allowed_class_indices.end())
-            {
-                continue;
-            }
-
-            float cx = output_transposed.at<float>(i, 0);
-            float cy = output_transposed.at<float>(i, 1);
-            float w = output_transposed.at<float>(i, 2);
-            float h = output_transposed.at<float>(i, 3);
-
-            int x = static_cast<int>((cx - 0.5 * w) * original_size.width / INPUT_WIDTH);
-            int y = static_cast<int>((cy - 0.5 * h) * original_size.height / INPUT_HEIGHT);
-            int width = static_cast<int>(w * original_size.width / INPUT_WIDTH);
-            int height = static_cast<int>(h * original_size.height / INPUT_HEIGHT);
-
-            boxes.push_back(cv::Rect(x, y, width, height));
-            confidences.push_back(static_cast<float>(score));
-            class_ids.push_back(class_id_point.x);
-        }
-    }
-
-    std::vector<int> indices;
-    cv::dnn::NMSBoxes(boxes, confidences, CONF_THRESHOLD, NMS_THRESHOLD, indices);
-
-    drawDetections(frame, boxes, confidences, class_ids, indices);
-    sendDetectionResults(boxes, confidences, class_ids, indices, original_size);
-}
-
-void CYOLOGenericDetector::drawDetections(cv::Mat& frame, const std::vector<cv::Rect>& boxes,
-                                         const std::vector<float>& confidences, const std::vector<int>& class_ids,
-                                         const std::vector<int>& indices)
-{
-    for (int idx : indices)
-    {
-        cv::rectangle(frame, boxes[idx], cv::Scalar(0, 255, 0), 2);
-        drawCornerTriangles(frame, boxes[idx], cv::Scalar(0, 255, 0));
-        
-        std::string label;
-        if (class_ids[idx] < static_cast<int>(m_class_names.size()))
-        {
-            label = m_class_names[class_ids[idx]] + " " + std::to_string(static_cast<int>(confidences[idx] * 100)) + "%";
-        }
-        else
-        {
-            label = "ID:" + std::to_string(class_ids[idx]) + " " + std::to_string(static_cast<int>(confidences[idx] * 100)) + "%";
-        }
-        
-        cv::putText(frame, label, cv::Point(boxes[idx].x, boxes[idx].y - 5), 
-                   cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 0), 2);
-    }
-}
-
-void CYOLOGenericDetector::drawCornerTriangles(cv::Mat& frame, const cv::Rect& box, const cv::Scalar& color)
-{
-    // Triangle size relative to box size with sensible bounds
-    const int s = std::max(6, std::min(std::min(box.width, box.height) / 8, 40));
-
-    // Top-left
-    std::vector<cv::Point> tl = {
-        cv::Point(box.x, box.y),
-        cv::Point(box.x + s, box.y),
-        cv::Point(box.x, box.y + s)
-    };
-    cv::fillConvexPoly(frame, tl, color, cv::LINE_AA);
-
-    // Top-right
-    std::vector<cv::Point> tr = {
-        cv::Point(box.x + box.width, box.y),
-        cv::Point(box.x + box.width - s, box.y),
-        cv::Point(box.x + box.width, box.y + s)
-    };
-    cv::fillConvexPoly(frame, tr, color, cv::LINE_AA);
-
-    // Bottom-left
-    std::vector<cv::Point> bl = {
-        cv::Point(box.x, box.y + box.height),
-        cv::Point(box.x + s, box.y + box.height),
-        cv::Point(box.x, box.y + box.height - s)
-    };
-    cv::fillConvexPoly(frame, bl, color, cv::LINE_AA);
-
-    // Bottom-right
-    std::vector<cv::Point> br = {
-        cv::Point(box.x + box.width, box.y + box.height),
-        cv::Point(box.x + box.width - s, box.y + box.height),
-        cv::Point(box.x + box.width, box.y + box.height - s)
-    };
-    cv::fillConvexPoly(frame, br, color, cv::LINE_AA);
-}
-
-void CYOLOGenericDetector::sendDetectionResults(const std::vector<cv::Rect>& boxes,
-                                                const std::vector<float>& confidences,
-                                                const std::vector<int>& class_ids,
-                                                const std::vector<int>& indices,
-                                                const cv::Size& frame_size)
-{
-    if (m_callback == nullptr || indices.empty())
-    {
-        return;
-    }
-
-    Json_de all_targets = Json_de::array();
-    Json_de best_target = Json_de::object();
-    float best_confidence = 0.0f;
-
-    for (int idx : indices)
-    {
-        const cv::Rect& box = boxes[idx];
-        float x = static_cast<float>(box.x + box.width / 2) / frame_size.width - 0.5f;
-        float y = static_cast<float>(box.y + box.height / 2) / frame_size.height - 0.5f;
-        float w = static_cast<float>(box.width) / frame_size.width;
-        float h = static_cast<float>(box.height) / frame_size.height;
-
-        Json_de target = Json_de::object();
-        target["x"] = roundToPrecision(x, 3);
-        target["y"] = roundToPrecision(y, 3);
-        target["w"] = roundToPrecision(w, 3);
-        target["h"] = roundToPrecision(h, 3);
-        target["c"] = class_ids[idx];
-
-        all_targets.push_back(target);
-
-        if (confidences[idx] > best_confidence)
-        {
-            best_confidence = confidences[idx];
-            best_target = Json_de::object();
-            best_target["x"] = roundToPrecision(x, 3);
-            best_target["y"] = roundToPrecision(y, 3);
-            best_target["w"] = roundToPrecision(w, 3);
-            best_target["h"] = roundToPrecision(h, 3);
-        }
-    }
-
-    if (!all_targets.empty())
-    {
-        m_callback->onTrack(all_targets);
-    }
-
-    if (!best_target.empty())
-    {
-        m_callback->onBestObject(best_target);
-    }
-}
 
 void CYOLOGenericDetector::detect()
 {
@@ -452,3 +370,337 @@ void CYOLOGenericDetector::loadAllowedClassIndices(const Json_de& json_array)
               << " allowed class indices" << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
 }
+
+#ifdef ONNX_RUNTIME_AVAILABLE
+bool CYOLOGenericDetector::initONNXRuntime()
+{
+    std::cout << _INFO_CONSOLE_TEXT << "Getting ONNX Runtime API..." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    
+    // Get the API
+    const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+    if (ort_api == nullptr) {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to get ONNX Runtime API" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+    
+    // Add this (requires #include <vector> <string>)
+    char** providers = nullptr;
+    int num_providers = 0;
+    OrtStatus* provider_status = ort_api->GetAvailableProviders(&providers, &num_providers);
+    if (!provider_status && providers != nullptr) {
+        std::cout << "Available providers: ";
+        for (int i = 0; i < num_providers; ++i) {
+            std::cout << providers[i] << " ";
+        }
+        std::cout << std::endl;
+        // Don't forget to free the memory
+        ort_api->ReleaseAvailableProviders(providers, num_providers);
+    }
+    
+    std::cout << _INFO_CONSOLE_TEXT << "Creating ONNX environment..." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    
+    OrtStatus* status = ort_api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "YOLO_Generic", &m_ort_env);
+    if (status != nullptr) {
+        ort_api->ReleaseStatus(status);
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create ONNX Runtime environment" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+    
+    std::cout << _INFO_CONSOLE_TEXT << "Creating session options..." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    
+    status = ort_api->CreateSessionOptions(&m_session_options);
+    if (status != nullptr) {
+        ort_api->ReleaseStatus(status);
+        ort_api->ReleaseEnv(m_ort_env);
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create session options" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+    
+    // Set session options
+    status = ort_api->SetSessionGraphOptimizationLevel(m_session_options, ORT_ENABLE_BASIC);
+    if (status != nullptr) {
+        ort_api->ReleaseStatus(status);
+        ort_api->ReleaseSessionOptions(m_session_options);
+        ort_api->ReleaseEnv(m_ort_env);
+        return false;
+    }
+    
+    // Try to enable CUDA Execution Provider
+#ifdef USE_ONNX_GPU
+    OrtCUDAProviderOptions cuda_options = {};
+    cuda_options.device_id = 0;  // Use primary NVIDIA GPU (change if multi-GPU).
+    cuda_options.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchExhaustive;  // Optional: Exhaustive search for fastest conv algo on NVIDIA hardware.
+    // cuda_options.gpu_mem_limit = SIZE_MAX;  // Optional: Use all available GPU memory for large models/batches.
+    // cuda_options.arena_extend_strategy = 0;  // Optional: Conservative memory growth for stability.
+
+    status = ort_api->SessionOptionsAppendExecutionProvider_CUDA(m_session_options, &cuda_options);
+    if (status != nullptr) {
+        const char* msg = ort_api->GetErrorMessage(status);
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to enable CUDA provider: " << msg << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        ort_api->ReleaseStatus(status);
+        std::cout << _INFO_CONSOLE_TEXT << "Falling back to CPU" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    } else {
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "CUDA Execution Provider enabled for NVIDIA efficiency" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+#else
+    std::cout << _INFO_CONSOLE_TEXT << "Using CPU-only ONNX Runtime (GPU support disabled)" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+#endif
+    
+    std::cout << _INFO_CONSOLE_TEXT << "Loading model: " << m_onnx_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    
+    // Check if model file exists
+    std::ifstream model_file(m_onnx_model_path);
+    if (!model_file.good()) {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Model file not found: " << m_onnx_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+    model_file.close();
+    
+    // Create session
+    status = ort_api->CreateSession(m_ort_env, m_onnx_model_path.c_str(), m_session_options, &m_ort_session);
+    if (status != nullptr) {
+        ort_api->ReleaseStatus(status);
+        ort_api->ReleaseSessionOptions(m_session_options);
+        ort_api->ReleaseEnv(m_ort_env);
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create ONNX session from model: " << m_onnx_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+    
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Model loaded successfully!" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    
+    // Get input/output info
+    OrtAllocator* allocator;
+    status = ort_api->GetAllocatorWithDefaultOptions(&allocator);
+    if (status != nullptr) {
+        ort_api->ReleaseStatus(status);
+        ort_api->ReleaseSession(m_ort_session);
+        ort_api->ReleaseSessionOptions(m_session_options);
+        ort_api->ReleaseEnv(m_ort_env);
+        return false;
+    }
+
+    (void)allocator;
+
+    m_input_names.clear();
+    m_output_names.clear();
+    m_input_names.push_back("images");
+    m_output_names.push_back("output0");
+
+    m_input_shapes.clear();
+    m_output_shapes.clear();
+    m_input_shapes.push_back({1, 3, m_input_height, m_input_width});
+    m_output_shapes.push_back({1, 84, 8400});
+
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "ONNX Runtime session created successfully" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    std::cout << _INFO_CONSOLE_TEXT << "Input: images [1x3x" << m_input_height << "x" << m_input_width << "]" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    std::cout << _INFO_CONSOLE_TEXT << "Output: output0 [1x84x8400]" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    return true;
+}
+
+void CYOLOGenericDetector::cleanupONNXRuntime()
+{
+    const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+    
+    if (m_ort_session != nullptr && ort_api != nullptr) {
+        ort_api->ReleaseSession(m_ort_session);
+        m_ort_session = nullptr;
+    }
+    
+    if (m_session_options != nullptr && ort_api != nullptr) {
+        ort_api->ReleaseSessionOptions(m_session_options);
+        m_session_options = nullptr;
+    }
+    
+    if (m_ort_env != nullptr && ort_api != nullptr) {
+        ort_api->ReleaseEnv(m_ort_env);
+        m_ort_env = nullptr;
+    }
+    
+    // Clean up input/output names
+    if (ort_api != nullptr) {
+        OrtAllocator* allocator;
+        if (ort_api->GetAllocatorWithDefaultOptions(&allocator) == nullptr) {
+            // Note: Names are allocated with the allocator and should be freed
+            // but the Free function might not be available in all versions
+            // For now, we'll just clear the vectors without freeing
+            m_input_names.clear();
+            m_output_names.clear();
+        }
+    }
+    
+    m_input_shapes.clear();
+    m_output_shapes.clear();
+}
+
+cv::Mat CYOLOGenericDetector::preprocessFrame(const cv::Mat& frame)
+{
+    cv::Mat resized_frame;
+    cv::resize(frame, resized_frame, cv::Size(m_input_width, m_input_height));
+    
+    // Convert BGR to RGB
+    cv::Mat rgb_frame;
+    cv::cvtColor(resized_frame, rgb_frame, cv::COLOR_BGR2RGB);
+    
+    return rgb_frame;
+}
+
+std::vector<Json_de> CYOLOGenericDetector::postprocessOutput(OrtValue** outputs, int output_count, int original_width, int original_height)
+{
+    std::vector<Json_de> detections;
+    
+    const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+    if (ort_api == nullptr) {
+        return detections;
+    }
+    
+    if (output_count == 0 || outputs[0] == nullptr) {
+        return detections;
+    }
+    
+    // Get output data
+    float* output_data = nullptr;
+    OrtStatus* status = ort_api->GetTensorMutableData(outputs[0], (void**)&output_data);
+    if (status != nullptr || output_data == nullptr) {
+        ort_api->ReleaseStatus(status);
+        return detections;
+    }
+    
+    // Get output shape
+    OrtTensorTypeAndShapeInfo* tensor_info;
+    status = ort_api->GetTensorTypeAndShape(outputs[0], &tensor_info);
+    if (status != nullptr) {
+        ort_api->ReleaseStatus(status);
+        return detections;
+    }
+    
+    size_t num_dims;
+    status = ort_api->GetDimensionsCount(tensor_info, &num_dims);
+    if (status != nullptr) {
+        ort_api->ReleaseTensorTypeAndShapeInfo(tensor_info);
+        ort_api->ReleaseStatus(status);
+        return detections;
+    }
+    
+    std::vector<int64_t> output_shape(num_dims);
+    status = ort_api->GetDimensions(tensor_info, output_shape.data(), num_dims);
+    if (status != nullptr) {
+        ort_api->ReleaseTensorTypeAndShapeInfo(tensor_info);
+        ort_api->ReleaseStatus(status);
+        return detections;
+    }
+    
+    ort_api->ReleaseTensorTypeAndShapeInfo(tensor_info);
+    
+    // Parse YOLO output (expected YOLOv8 format: [1, 84, 8400])
+    if (output_shape.size() >= 3) {
+        const int rows = static_cast<int>(output_shape[1]);
+        const int cols = static_cast<int>(output_shape[2]);
+        if (rows < 5 || cols <= 0) {
+            return detections;
+        }
+
+        cv::Mat output_mat(rows, cols, CV_32FC1, output_data);
+        cv::Mat output_transposed = output_mat.t();
+
+        std::vector<cv::Rect> boxes;
+        std::vector<float> scores;
+        std::vector<int> class_ids;
+
+        for (int i = 0; i < output_transposed.rows; ++i) {
+            cv::Mat classes_scores = output_transposed.row(i).colRange(4, rows);
+            cv::Point class_id_point;
+            double score;
+            cv::minMaxLoc(classes_scores, nullptr, &score, nullptr, &class_id_point);
+
+            if (score < m_confidence_threshold) continue;
+            const int best_class = class_id_point.x;
+            if (!m_allowed_class_indices.empty() && (m_allowed_class_indices.count(best_class) == 0)) continue;
+
+            const float cx = output_transposed.at<float>(i, 0);
+            const float cy = output_transposed.at<float>(i, 1);
+            const float w  = output_transposed.at<float>(i, 2);
+            const float h  = output_transposed.at<float>(i, 3);
+
+            int x = static_cast<int>((cx - 0.5f * w) * original_width / static_cast<float>(m_input_width));
+            int y = static_cast<int>((cy - 0.5f * h) * original_height / static_cast<float>(m_input_height));
+            int width = static_cast<int>(w * original_width / static_cast<float>(m_input_width));
+            int height = static_cast<int>(h * original_height / static_cast<float>(m_input_height));
+
+            x = std::max(0, std::min(x, original_width - 1));
+            y = std::max(0, std::min(y, original_height - 1));
+            if (x + width >= original_width) width = original_width - x - 1;
+            if (y + height >= original_height) height = original_height - y - 1;
+            if (width <= 1 || height <= 1) continue;
+
+            boxes.push_back(cv::Rect(x, y, width, height));
+            scores.push_back(static_cast<float>(score));
+            class_ids.push_back(best_class);
+        }
+        
+        // Apply Non-Maximum Suppression
+        std::vector<int> indices = nmsBoxes(boxes, scores, m_nms_threshold);
+        
+        // Create detection JSON objects
+        for (int idx : indices) {
+            Json_de detection;
+            detection["x"] = boxes[idx].x;
+            detection["y"] = boxes[idx].y;
+            detection["w"] = boxes[idx].width;
+            detection["h"] = boxes[idx].height;
+            detection["confidence"] = scores[idx];
+            detection["class_id"] = class_ids[idx];
+            
+            if (static_cast<size_t>(class_ids[idx]) < m_class_names.size()) {
+                detection["class_name"] = m_class_names[class_ids[idx]];
+            } else {
+                detection["class_name"] = "unknown";
+            }
+            
+            detections.push_back(detection);
+        }
+    }
+    
+    return detections;
+}
+
+std::vector<int> CYOLOGenericDetector::nmsBoxes(const std::vector<cv::Rect>& boxes, const std::vector<float>& scores, float nms_threshold)
+{
+    std::vector<int> indices(boxes.size());
+    std::iota(indices.begin(), indices.end(), 0);
+    
+    // Sort by scores in descending order
+    std::sort(indices.begin(), indices.end(), [&scores](int i1, int i2) {
+        return scores[i1] > scores[i2];
+    });
+    
+    std::vector<bool> suppressed(boxes.size(), false);
+    std::vector<int> keep;
+    
+    for (size_t i = 0; i < indices.size(); i++) {
+        int idx = indices[i];
+        if (suppressed[idx]) continue;
+        
+        keep.push_back(idx);
+        
+        for (size_t j = i + 1; j < indices.size(); j++) {
+            int idx2 = indices[j];
+            if (suppressed[idx2]) continue;
+            
+            // Calculate IoU
+            cv::Rect intersection = boxes[idx] & boxes[idx2];
+            float intersection_area = intersection.area();
+            float union_area = boxes[idx].area() + boxes[idx2].area() - intersection_area;
+            
+            if (union_area > 0) {
+                float iou = intersection_area / union_area;
+                if (iou > nms_threshold) {
+                    suppressed[idx2] = true;
+                }
+            }
+        }
+    }
+    
+    return keep;
+}
+#endif

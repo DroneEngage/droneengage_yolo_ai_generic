@@ -1,0 +1,3 @@
+g++ -std=c++17 -I/opt/onnxruntime-gpu-1.18.1/include \
+    test_cuda.cpp -L/opt/onnxruntime-gpu-1.18.1/lib \
+    -lonnxruntime -lonnxruntime_providers_cuda -o test_cuda
