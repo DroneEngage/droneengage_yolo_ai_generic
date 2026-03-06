@@ -11,15 +11,21 @@
     
     // Auto-enable detection on startup
     "auto_enable_detection": true,
+
+    // Advanced Parameters:
+    "advanced_tracking": {
+        "frames_to_skip_between_messages": 3, //optional default: 15
+        "frame_to_skip_between_track_process": 1 //optional default: 5
+    },
     
     // Specific Module Parameters
     "source_video_device"         : "/dev/video0",
-    "output_video_device"         : "/dev/video4",
+    //"output_video_device"         : "/dev/video4",
     //"source_video_device_name"    : "DE-CAM1",
-    //"output_video_device_name"    : "DE-CAM-GENERIC",
+    "output_video_device_name"    : "DE-CAM1",
     
     // AI-MODEL
-    "model_path": "/home/mhefny/TDisk_6T/Work/ai_yolo/yolo26n.onnx",
+    "model_path": "yolo11n.onnx",
     "class_names" : [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
     "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
