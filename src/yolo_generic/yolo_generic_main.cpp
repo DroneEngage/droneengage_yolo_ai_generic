@@ -1,10 +1,10 @@
-#include <stdio.h>
 #include <iostream>
 #include "../helpers/colors.hpp"
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
 #include "yolo_generic_main.hpp"
+#include "video.hpp"
 
 using namespace de::yolo_generic;
 
@@ -16,33 +16,73 @@ bool CYOLOGeneric_Main::init()
     std::string source_video_device = "";
     std::string output_video_device = "";
 
-    if (jsonConfig.contains("source_video_device_name"))
+    // Resolve source video device by name if provided
+    if (jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
     {
-        std::cout << _INFO_CONSOLE_TEXT << "source_video_device_name support not implemented yet" 
-                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        const std::string source_name = jsonConfig["source_video_device_name"].get<std::string>();
+        const int source_index = de::tracker::CVideo::findVideoDeviceIndex(source_name);
+        if (source_index >= 0)
+        {
+            source_video_device = std::string("/dev/video") + std::to_string(source_index);
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using source_video_device_name:" << _INFO_CONSOLE_TEXT 
+                      << source_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+        else
+        {
+            std::cout << _INFO_CONSOLE_TEXT << "WARNING:" << _LOG_CONSOLE_BOLD_TEXT 
+                      << " source_video_device_name '" << source_name << "' not found. Falling back to device path."
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
     }
 
-    if (!jsonConfig.contains("source_video_device"))
+    if (source_video_device.empty())
     {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "FATAL ERROR: " << _INFO_CONSOLE_TEXT 
-                  << CConfigFile::getInstance().getFileName() 
-                  << " does not have field " << _ERROR_CONSOLE_TEXT_ "[source_video_device]" 
-                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        exit(1);
+        if (!jsonConfig.contains("source_video_device"))
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "FATAL ERROR: " << _INFO_CONSOLE_TEXT 
+                      << CConfigFile::getInstance().getFileName() 
+                      << " does not have field " << _ERROR_CONSOLE_TEXT_ << "[source_video_device]" 
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            exit(1);
+        }
+
+        source_video_device = jsonConfig["source_video_device"].get<std::string>();
     }
-    
-    source_video_device = jsonConfig["source_video_device"];
+
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using source_video_device:" << _INFO_CONSOLE_TEXT 
               << source_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    if (!jsonConfig.contains("output_video_device"))
+    // Resolve output video device by name if provided
+    if (jsonConfig.contains("output_video_device_name") && jsonConfig["output_video_device_name"].is_string())
     {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "FATAL ERROR:" << _INFO_CONSOLE_TEXT 
-                  << " No output_video_device specified in config.json" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        exit(1);
+        const std::string output_name = jsonConfig["output_video_device_name"].get<std::string>();
+        const int output_index = de::tracker::CVideo::findVideoDeviceIndex(output_name);
+        if (output_index >= 0)
+        {
+            output_video_device = std::string("/dev/video") + std::to_string(output_index);
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using output_video_device_name:" << _INFO_CONSOLE_TEXT 
+                      << output_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+        else
+        {
+            std::cout << _INFO_CONSOLE_TEXT << "WARNING:" << _LOG_CONSOLE_BOLD_TEXT 
+                      << " output_video_device_name '" << output_name << "' not found. Falling back to device path."
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
     }
-    
-    output_video_device = jsonConfig["output_video_device"];
+
+    if (output_video_device.empty())
+    {
+        if (!jsonConfig.contains("output_video_device"))
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "FATAL ERROR:" << _INFO_CONSOLE_TEXT 
+                      << " No output_video_device specified in config.json" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            exit(1);
+        }
+
+        output_video_device = jsonConfig["output_video_device"].get<std::string>();
+    }
+
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using output_video_device:" << _INFO_CONSOLE_TEXT 
               << output_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
@@ -80,6 +120,27 @@ bool CYOLOGeneric_Main::init()
               << "loaded " << m_class_names.size() << " classes." << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     de::yolo_generic::CYOLOGenericDetector& detector = de::yolo_generic::CYOLOGenericDetector::getInstance();
+
+    int frames_to_skip_between_messages = 15;
+    int frame_to_skip_between_track_process = 5;
+
+    if (jsonConfig.contains("advanced_tracking"))
+    {
+        Json_de advanced_tracking = jsonConfig["advanced_tracking"];
+
+        if (advanced_tracking.contains("frames_to_skip_between_messages"))
+        {
+            frames_to_skip_between_messages = advanced_tracking["frames_to_skip_between_messages"].get<int>();
+        }
+
+        if (advanced_tracking.contains("frame_to_skip_between_track_process"))
+        {
+            frame_to_skip_between_track_process = advanced_tracking["frame_to_skip_between_track_process"].get<int>();
+        }
+    }
+
+    detector.setAdvancedTrackingParameters(frames_to_skip_between_messages,
+                                           frame_to_skip_between_track_process);
     
     if (!detector.init(source_video_device, model_path, output_video_device, m_class_names, this))
     {

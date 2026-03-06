@@ -58,6 +58,8 @@ public:
     void stop();
     
     void loadAllowedClassIndices(const Json_de& json_array);
+    void setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
+                                       const int frame_to_skip_between_track_process);
 
 private:
     void processFrame(cv::Mat& frame);
@@ -90,6 +92,11 @@ private:
     cv::VideoWriter m_video_writer;
     int m_video_fd = -1;
     bool m_virtual_device_opened = false;
+
+    int m_frames_to_skip_between_messages = 15;
+    int m_frame_to_skip_between_track_process = 5;
+    int m_track_process_counter = 0;
+    int m_message_counter = 0;
 
 #ifdef ONNX_RUNTIME_AVAILABLE
     // ONNX Runtime components

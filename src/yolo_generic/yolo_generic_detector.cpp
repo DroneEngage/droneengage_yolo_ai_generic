@@ -177,7 +177,19 @@ int CYOLOGenericDetector::run()
 
         if (m_is_detection_active)
         {
-            processFrame(frame);
+            m_track_process_counter++;
+            if (m_track_process_counter >= m_frame_to_skip_between_track_process)
+            {
+                m_track_process_counter = 0;
+                processFrame(frame);
+            }
+            else
+            {
+                if (m_video_writer.isOpened())
+                {
+                    m_video_writer.write(frame);
+                }
+            }
         }
         else
         {
@@ -271,11 +283,23 @@ void CYOLOGenericDetector::processFrame(cv::Mat& frame)
             
             // Send detections via callback
             if (!detections.empty() && m_callback != nullptr) {
-                m_callback->onTrack(detections);
-                
-                // Send best object
-                if (!detections.empty()) {
-                    m_callback->onBestObject(detections[0]);
+                m_message_counter++;
+                if (m_message_counter >= m_frames_to_skip_between_messages)
+                {
+                    m_message_counter = 0;
+                    m_callback->onTrack(detections);
+                    const auto best_it = std::max_element(detections.begin(), detections.end(),
+                        [](const Json_de& lhs, const Json_de& rhs)
+                        {
+                            const float lconf = lhs.contains("confidence") ? lhs["confidence"].get<float>() : 0.0f;
+                            const float rconf = rhs.contains("confidence") ? rhs["confidence"].get<float>() : 0.0f;
+                            return lconf < rconf;
+                        });
+
+                    if (best_it != detections.end())
+                    {
+                        m_callback->onBestObject(*best_it);
+                    }
                 }
             }
             
@@ -283,10 +307,31 @@ void CYOLOGenericDetector::processFrame(cv::Mat& frame)
             for (const auto& detection : detections) {
                 if (detection.contains("x") && detection.contains("y") && 
                     detection.contains("w") && detection.contains("h")) {
-                    int x = detection["x"];
-                    int y = detection["y"];
-                    int w = detection["w"];
-                    int h = detection["h"];
+                    int x = 0;
+                    int y = 0;
+                    int w = 0;
+                    int h = 0;
+
+                    if (detection.contains("px") && detection.contains("py") &&
+                        detection.contains("pw") && detection.contains("ph"))
+                    {
+                        x = detection["px"].get<int>();
+                        y = detection["py"].get<int>();
+                        w = detection["pw"].get<int>();
+                        h = detection["ph"].get<int>();
+                    }
+                    else
+                    {
+                        const float nx = detection["x"].get<float>();
+                        const float ny = detection["y"].get<float>();
+                        const float nw = detection["w"].get<float>();
+                        const float nh = detection["h"].get<float>();
+
+                        x = static_cast<int>(nx * static_cast<float>(frame.cols));
+                        y = static_cast<int>(ny * static_cast<float>(frame.rows));
+                        w = static_cast<int>(nw * static_cast<float>(frame.cols));
+                        h = static_cast<int>(nh * static_cast<float>(frame.rows));
+                    }
                     
                     cv::rectangle(frame, cv::Point(x, y), cv::Point(x + w, y + h), cv::Scalar(0, 255, 0), 2);
                     
@@ -325,6 +370,8 @@ void CYOLOGenericDetector::processFrame(cv::Mat& frame)
 void CYOLOGenericDetector::detect()
 {
     m_is_detection_active = true;
+    m_track_process_counter = 0;
+    m_message_counter = 0;
     
     if (m_callback != nullptr)
     {
@@ -335,6 +382,8 @@ void CYOLOGenericDetector::detect()
 void CYOLOGenericDetector::pause()
 {
     m_is_detection_active = false;
+    m_track_process_counter = 0;
+    m_message_counter = 0;
     
     if (m_callback != nullptr)
     {
@@ -369,6 +418,18 @@ void CYOLOGenericDetector::loadAllowedClassIndices(const Json_de& json_array)
     std::cout << _INFO_CONSOLE_BOLD_TEXT << "Loaded " << m_allowed_class_indices.size() 
               << " allowed class indices" << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
+}
+
+void CYOLOGenericDetector::setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
+                                                         const int frame_to_skip_between_track_process)
+{
+    m_frames_to_skip_between_messages = frames_to_skip_between_messages <= 0 ? 1 : frames_to_skip_between_messages;
+    m_frame_to_skip_between_track_process = frame_to_skip_between_track_process <= 0 ? 1 : frame_to_skip_between_track_process;
+
+    std::cout << _INFO_CONSOLE_TEXT
+              << "frames_to_skip_between_messages: " << _LOG_CONSOLE_BOLD_TEXT << m_frames_to_skip_between_messages
+              << _INFO_CONSOLE_TEXT << ", frame_to_skip_between_track_process: " << _LOG_CONSOLE_BOLD_TEXT
+              << m_frame_to_skip_between_track_process << _NORMAL_CONSOLE_TEXT_ << std::endl;
 }
 
 #ifdef ONNX_RUNTIME_AVAILABLE
@@ -644,10 +705,19 @@ std::vector<Json_de> CYOLOGenericDetector::postprocessOutput(OrtValue** outputs,
         // Create detection JSON objects
         for (int idx : indices) {
             Json_de detection;
-            detection["x"] = boxes[idx].x;
-            detection["y"] = boxes[idx].y;
-            detection["w"] = boxes[idx].width;
-            detection["h"] = boxes[idx].height;
+            const float nx = static_cast<float>(boxes[idx].x) / static_cast<float>(original_width);
+            const float ny = static_cast<float>(boxes[idx].y) / static_cast<float>(original_height);
+            const float nw = static_cast<float>(boxes[idx].width) / static_cast<float>(original_width);
+            const float nh = static_cast<float>(boxes[idx].height) / static_cast<float>(original_height);
+
+            detection["x"] = nx;
+            detection["y"] = ny;
+            detection["w"] = nw;
+            detection["h"] = nh;
+            detection["px"] = boxes[idx].x;
+            detection["py"] = boxes[idx].y;
+            detection["pw"] = boxes[idx].width;
+            detection["ph"] = boxes[idx].height;
             detection["confidence"] = scores[idx];
             detection["class_id"] = class_ids[idx];
             
