@@ -426,9 +426,9 @@ void CYOLOGenericDetector::setAdvancedTrackingParameters(const int frames_to_ski
     m_frames_to_skip_between_messages = frames_to_skip_between_messages <= 0 ? 1 : frames_to_skip_between_messages;
     m_frame_to_skip_between_track_process = frame_to_skip_between_track_process <= 0 ? 1 : frame_to_skip_between_track_process;
 
-    std::cout << _INFO_CONSOLE_TEXT
-              << "frames_to_skip_between_messages: " << _LOG_CONSOLE_BOLD_TEXT << m_frames_to_skip_between_messages
-              << _INFO_CONSOLE_TEXT << ", frame_to_skip_between_track_process: " << _LOG_CONSOLE_BOLD_TEXT
+    std::cout << _LOG_CONSOLE_BOLD_TEXT
+              << "frames_to_skip_between_messages: " <<  _INFO_CONSOLE_TEXT << m_frames_to_skip_between_messages
+              << _LOG_CONSOLE_BOLD_TEXT << ", frame_to_skip_between_track_process: " << _INFO_CONSOLE_TEXT
               << m_frame_to_skip_between_track_process << _NORMAL_CONSOLE_TEXT_ << std::endl;
 }
 
@@ -507,7 +507,7 @@ bool CYOLOGenericDetector::initONNXRuntime()
     std::cout << _INFO_CONSOLE_TEXT << "Using CPU-only ONNX Runtime (GPU support disabled)" << _NORMAL_CONSOLE_TEXT_ << std::endl;
 #endif
     
-    std::cout << _INFO_CONSOLE_TEXT << "Loading model: " << m_onnx_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "Loading model: " <<  _INFO_CONSOLE_TEXT << m_onnx_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
     
     // Check if model file exists
     std::ifstream model_file(m_onnx_model_path);
@@ -553,8 +553,8 @@ bool CYOLOGenericDetector::initONNXRuntime()
     m_output_shapes.push_back({1, 84, 8400});
 
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "ONNX Runtime session created successfully" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    std::cout << _INFO_CONSOLE_TEXT << "Input: images [1x3x" << m_input_height << "x" << m_input_width << "]" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    std::cout << _INFO_CONSOLE_TEXT << "Output: output0 [1x84x8400]" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "Input: images [1x3x" <<  _INFO_CONSOLE_TEXT << m_input_height << "x" << m_input_width << "]" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "Output: output0 [1x84x8400]" << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     return true;
 }
