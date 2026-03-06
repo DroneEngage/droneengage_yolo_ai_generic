@@ -42,6 +42,7 @@ set(CMAKE_CXX_EXTENSIONS        OFF)
 # ──────────────────────────────────────────────────────────────
 option(USE_ONNX_GPU "Enable ONNX Runtime CUDA support" ON)
 option(DDEBUG       "Enable detailed debug output"     OFF)
+option(BUILD_TESTS  "Build test binaries"             OFF)
 
 # ──────────────────────────────────────────────────────────────
 # Dependencies
@@ -150,6 +151,37 @@ configure_file(
     "${PROJECT_SOURCE_DIR}/bin/de_yolo_ai_generic.config.module.json"
     COPYONLY
 )
+
+# ──────────────────────────────────────────────────────────────
+# Optional Test Targets
+# ──────────────────────────────────────────────────────────────
+if(BUILD_TESTS)
+    message(STATUS "Building test binaries...")
+    
+    # Test CUDA binary
+    add_executable(test_cuda test/test_cuda.cpp)
+    target_include_directories(test_cuda PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(test_cuda PRIVATE 
+        ${ONNXRUNTIME_LIBRARY}
+        ${ONNXRUNTIME_PROVIDERS_CUDA}
+    )
+    target_compile_definitions(test_cuda PRIVATE USE_ONNX_GPU)
+    set_target_properties(test_cuda PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+        BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
+    )
+    
+    # Check version binary
+    add_executable(check_version test/check_version.cpp)
+    target_include_directories(check_version PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(check_version PRIVATE ${ONNXRUNTIME_LIBRARY})
+    set_target_properties(check_version PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+        BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
+    )
+    
+    message(STATUS "Test binaries will be built in test/ directory")
+endif()
 
 # ──────────────────────────────────────────────────────────────
 # Summary
