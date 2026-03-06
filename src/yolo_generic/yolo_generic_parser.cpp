@@ -6,19 +6,15 @@
 
 using namespace de::yolo_generic;
 
-void CYOLOGeneric_Parser::parseMessage(Json_de& andruav_message, const char* full_message, const int& full_message_length)
+void CYOLOGeneric_Parser::parseCommand(Json_de& andruav_message, const char* full_message, const int& full_message_length, int messageType, uint32_t permission)
 {
-    const int messageType = andruav_message[ANDRUAV_PROTOCOL_MESSAGE_TYPE].get<int>();
-    bool is_binary = !(full_message[full_message_length-1]==125 || (full_message[full_message_length-2]==125));
-    UNUSED(is_binary);
-
-    if (messageType == TYPE_AndruavMessage_RemoteExecute)
-    {
-        parseRemoteExecute(andruav_message);
-        return;
-    }
+    UNUSED(full_message);
+    UNUSED(full_message_length);
+    UNUSED(permission);
 
     Json_de cmd = andruav_message[ANDRUAV_PROTOCOL_MESSAGE_CMD];
+    
+    std::cout << cmd << std::endl;  // Add debug output to match RPI version
     
     switch (messageType)
     {
@@ -81,7 +77,7 @@ void CYOLOGeneric_Parser::parseRemoteExecute(Json_de& andruav_message)
     const int remoteCommand = cmd["C"].get<int>();
     
     #ifdef DEBUG
-    std::cout << "Remote command: " << remoteCommand << std::endl;
+    std::cout << "cmd: " << remoteCommand << std::endl;  // Match RPI version format
     #endif
     
     switch (remoteCommand)

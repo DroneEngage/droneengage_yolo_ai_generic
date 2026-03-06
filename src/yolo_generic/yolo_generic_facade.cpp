@@ -17,7 +17,7 @@ void CYOLOGeneric_Facade::sendTrackingTargetsLocation(const std::string& target_
     };
 
     #ifdef DEBUG
-        std::cout << _INFO_CONSOLE_BOLD_TEXT << "onAllTargets >> " 
+        std::cout << _INFO_CONSOLE_BOLD_TEXT << "onBestObject >> " 
         << _LOG_CONSOLE_BOLD_TEXT << targets_location.dump() << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
 
