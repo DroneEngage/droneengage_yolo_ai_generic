@@ -1,8 +1,8 @@
 #include <iostream>
-#include "../helpers/colors.hpp"
-#include "../helpers/helpers.hpp"
-#include "../de_common/de_databus/configFile.hpp"
-#include "../de_common/de_databus/messages.hpp"
+#include "../../helpers/colors.hpp"
+#include "../../helpers/helpers.hpp"
+#include "../../de_common/de_databus/configFile.hpp"
+#include "../../de_common/de_databus/messages.hpp"
 #include "yolo_generic_main.hpp"
 #include "video.hpp"
 
@@ -119,7 +119,8 @@ bool CYOLOGeneric_Main::init()
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "class_names: " << _INFO_CONSOLE_TEXT 
               << "loaded " << m_class_names.size() << " classes." << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    de::yolo_generic::CYOLOGenericDetector& detector = de::yolo_generic::CYOLOGenericDetector::getInstance();
+    // Use factory to initialize the appropriate detector based on model type
+    de::yolo_generic::CYOLODetectorFactory& factory = de::yolo_generic::CYOLODetectorFactory::getInstance();
 
     int frames_to_skip_between_messages = 15;
     int frame_to_skip_between_track_process = 5;
@@ -139,18 +140,33 @@ bool CYOLOGeneric_Main::init()
         }
     }
 
-    detector.setAdvancedTrackingParameters(frames_to_skip_between_messages,
-                                           frame_to_skip_between_track_process);
-    
-    if (!detector.init(source_video_device, model_path, output_video_device, m_class_names, this))
+    // Initialize the appropriate detector using the factory
+    if (!factory.initializeDetector(source_video_device, model_path, output_video_device, m_class_names, this))
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize YOLO detector" 
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return false;
     }
 
+    // Get the appropriate detector instance based on model type
+    m_current_model_type = factory.detectModelType(model_path);
+    
+    // Store the model type and use the appropriate detector
+    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
+        de::yolo_generic::CYOLOGenericDetector26::getInstance().setAdvancedTrackingParameters(
+            frames_to_skip_between_messages, frame_to_skip_between_track_process);
+    } else {
+        de::yolo_generic::CYOLOGenericDetector::getInstance().setAdvancedTrackingParameters(
+            frames_to_skip_between_messages, frame_to_skip_between_track_process);
+    }
+
     m_exit_thread = false;
-    m_threadDetectorID = std::thread {[&](){ detector.run(); }};
+    // Start the appropriate detector thread based on model type
+    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
+        m_threadDetectorID = std::thread {[&](){ de::yolo_generic::CYOLOGenericDetector26::getInstance().run(); }};
+    } else {
+        m_threadDetectorID = std::thread {[&](){ de::yolo_generic::CYOLOGenericDetector::getInstance().run(); }};
+    }
 
     // Optionally auto-enable detection on startup
     if (validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean) &&
@@ -166,8 +182,12 @@ bool CYOLOGeneric_Main::init()
 
 bool CYOLOGeneric_Main::uninit()
 {
-    de::yolo_generic::CYOLOGenericDetector& detector = de::yolo_generic::CYOLOGenericDetector::getInstance();
-    detector.stop();
+    // Stop the appropriate detector based on current model type
+    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
+        de::yolo_generic::CYOLOGenericDetector26::getInstance().stop();
+    } else {
+        de::yolo_generic::CYOLOGenericDetector::getInstance().stop();
+    }
 
     if (m_threadDetectorID.joinable())
     {
@@ -221,9 +241,14 @@ void CYOLOGeneric_Main::startTrackingObjects(const Json_de& allowed_class_indice
         return;
     }
 
-    de::yolo_generic::CYOLOGenericDetector& detector = de::yolo_generic::CYOLOGenericDetector::getInstance();
-    detector.loadAllowedClassIndices(allowed_class_indices);
-    detector.detect();
+    // Use the appropriate detector based on current model type
+    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
+        de::yolo_generic::CYOLOGenericDetector26::getInstance().loadAllowedClassIndices(allowed_class_indices);
+        de::yolo_generic::CYOLOGenericDetector26::getInstance().detect();
+    } else {
+        de::yolo_generic::CYOLOGenericDetector::getInstance().loadAllowedClassIndices(allowed_class_indices);
+        de::yolo_generic::CYOLOGenericDetector::getInstance().detect();
+    }
 }
 
 void CYOLOGeneric_Main::disableTracking()
@@ -233,8 +258,12 @@ void CYOLOGeneric_Main::disableTracking()
 
 void CYOLOGeneric_Main::pauseTracking()
 {
-    de::yolo_generic::CYOLOGenericDetector& detector = de::yolo_generic::CYOLOGenericDetector::getInstance();
-    detector.pause();
+    // Use the appropriate detector based on current model type
+    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
+        de::yolo_generic::CYOLOGenericDetector26::getInstance().pause();
+    } else {
+        de::yolo_generic::CYOLOGenericDetector::getInstance().pause();
+    }
 }
 
 void CYOLOGeneric_Main::enableTracking()

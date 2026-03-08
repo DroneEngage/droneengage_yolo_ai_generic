@@ -14,7 +14,7 @@
  #include <errno.h>
 
 
-#include "../de_common/helpers/colors.hpp"
+#include "../../de_common/helpers/colors.hpp"
 
 #include "video.hpp"
 

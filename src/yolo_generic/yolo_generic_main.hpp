@@ -2,11 +2,11 @@
 #define YOLO_GENERIC_MAIN_H
 
 #include <thread>
-#include "../de_common/de_databus/de_common_callback.hpp"
+#include "../../de_common/de_databus/de_common_callback.hpp"
 #include "yolo_generic_facade.hpp"
-#include "yolo_generic_detector.hpp"
+#include "yolo_detector_factory.hpp"
 #include "yolo_generic_callback.hpp"
-#include "../helpers/json_nlohmann.hpp"
+#include "../../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;
 
@@ -68,6 +68,9 @@ private:
     
     std::thread m_threadDetectorID;
     std::vector<std::string> m_class_names;
+    
+    // Store the current model type for proper detector access
+    de::yolo_generic::YOLOModelType m_current_model_type = de::yolo_generic::YOLOModelType::YOLO11;
 
     de::yolo_generic::CYOLOGeneric_Facade& m_trackerFacade = de::yolo_generic::CYOLOGeneric_Facade::getInstance();
 };

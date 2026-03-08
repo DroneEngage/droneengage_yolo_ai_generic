@@ -1,8 +1,8 @@
 #ifndef YOLO_GENERIC_PARSER_H
 #define YOLO_GENERIC_PARSER_H
 
-#include "../helpers/json_nlohmann.hpp"
-#include "../de_common/de_databus/de_message_parser_base.hpp"
+#include "../../helpers/json_nlohmann.hpp"
+#include "../../de_common/de_databus/de_message_parser_base.hpp"
 #include "yolo_generic_main.hpp"
 #include "yolo_generic_facade.hpp"
 

@@ -1,5 +1,5 @@
-#ifndef YOLO_GENERIC_DETECTOR_H
-#define YOLO_GENERIC_DETECTOR_H
+#ifndef YOLO_GENERIC_DETECTOR_BASE_H
+#define YOLO_GENERIC_DETECTOR_BASE_H
 
 #include <opencv2/opencv.hpp>
 #include <string>
@@ -12,7 +12,7 @@
 #endif
 
 #include "yolo_generic_callback.hpp"
-#include "../helpers/json_nlohmann.hpp"
+#include "../../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;
 
@@ -21,31 +21,12 @@ namespace de
 namespace yolo_generic
 {
 
-class CYOLOGenericDetector
+class CYOLOGenericDetectorBase
 {
 public:
-    static CYOLOGenericDetector& getInstance()
-    {
-        static CYOLOGenericDetector instance;
-        return instance;
-    }
+    virtual ~CYOLOGenericDetectorBase() = default;
 
-    CYOLOGenericDetector(CYOLOGenericDetector const&) = delete;
-    void operator=(CYOLOGenericDetector const&) = delete;
-
-private:
-    CYOLOGenericDetector() {}
-
-public:
-    ~CYOLOGenericDetector()
-    {
-        if (!m_exit_thread)
-        {
-            uninit();
-        }
-    }
-
-public:
+    // Common public interface
     bool init(const std::string& cam_path, const std::string& onnx_model_path, 
               const std::string& virtual_device_path, std::vector<std::string>& classNames, 
               CCallBack_YOLOGeneric* callback);
@@ -61,19 +42,30 @@ public:
     void setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
                                        const int frame_to_skip_between_track_process);
 
-private:
+protected:
+    // Protected constructor for derived classes
+    CYOLOGenericDetectorBase();
+
+    // Pure virtual methods for model-specific behavior
+    virtual std::vector<Json_de> postprocessOutput(OrtValue** outputs, int output_count, 
+                                                   int original_width, int original_height) = 0;
+    virtual std::vector<int64_t> getOutputShape() const = 0;
+    virtual std::string getModelName() const = 0;
+
+    // Common protected methods
     void processFrame(cv::Mat& frame);
+    void drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections);
+    void sendDetectionsCallback(const std::vector<Json_de>& detections);
 
 #ifdef ONNX_RUNTIME_AVAILABLE
-private:
     bool initONNXRuntime();
     void cleanupONNXRuntime();
     cv::Mat preprocessFrame(const cv::Mat& frame);
-    std::vector<Json_de> postprocessOutput(OrtValue** outputs, int output_count, int original_width, int original_height);
     std::vector<int> nmsBoxes(const std::vector<cv::Rect>& boxes, const std::vector<float>& scores, float nms_threshold);
 #endif
 
-private:
+protected:
+    // Common member variables
     bool m_exit_thread = true;
     bool m_is_detection_active = false;
     bool m_object_found = false;

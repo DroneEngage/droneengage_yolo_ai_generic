@@ -240,7 +240,7 @@ void uninit()
 {
     cYOLOGeneric_Main.uninit();
     m_exit = true;
-    exit(0);
+    // Don't call exit(0) here - let the main loop exit naturally
 }
 
 void quit_handler(int sig)
@@ -250,7 +250,7 @@ void quit_handler(int sig)
     
     try 
     {
-        exit_me = true;
+        exit_me = true;  // Use the correct variable name
         uninit();
     }
     catch (int error)

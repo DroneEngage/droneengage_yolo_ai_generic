@@ -1,7 +1,7 @@
 #include <iostream>
-#include "../defines.hpp"
-#include "../helpers/helpers.hpp"
-#include "../de_common/de_databus/messages.hpp"
+#include "../../defines.hpp"
+#include "../../helpers/helpers.hpp"
+#include "../../de_common/de_databus/messages.hpp"
 #include "yolo_generic_parser.hpp"
 
 using namespace de::yolo_generic;
