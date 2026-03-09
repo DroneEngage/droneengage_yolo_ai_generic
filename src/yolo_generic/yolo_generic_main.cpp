@@ -1,8 +1,8 @@
 #include <iostream>
-#include "../../helpers/colors.hpp"
-#include "../../helpers/helpers.hpp"
-#include "../../de_common/de_databus/configFile.hpp"
-#include "../../de_common/de_databus/messages.hpp"
+#include "../helpers/colors.hpp"
+#include "../helpers/helpers.hpp"
+#include "../de_common/de_databus/configFile.hpp"
+#include "../de_common/de_databus/messages.hpp"
 #include "yolo_generic_main.hpp"
 #include "video.hpp"
 

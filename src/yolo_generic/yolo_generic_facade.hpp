@@ -2,8 +2,8 @@
 #define YOLO_GENERIC_FACADE_H
 
 #include <string>
-#include "../../de_common/de_databus/de_facade_base.hpp"
-#include "../../helpers/json_nlohmann.hpp"
+#include "../de_common/de_databus/de_facade_base.hpp"
+#include "../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;
 

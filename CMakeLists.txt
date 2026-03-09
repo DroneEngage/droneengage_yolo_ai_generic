@@ -93,6 +93,7 @@ file(GLOB SOURCES
     "src/helpers/*.cpp"
     "src/de_common/de_databus/*.cpp"
     "src/yolo_generic/*.cpp"
+    "src/yolo_generic/yolo_detectors/*.cpp"
 )
 
 # ──────────────────────────────────────────────────────────────

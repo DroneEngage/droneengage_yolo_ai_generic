@@ -2,7 +2,7 @@
 #include <fstream>
 #include <algorithm>
 #include <iostream>
-#include "../../helpers/colors.hpp"
+#include "../helpers/colors.hpp"
 
 using namespace de::yolo_generic;
 

@@ -4,10 +4,10 @@
 #include <string>
 #include <vector>
 #include <memory>
-#include "yolo_generic_detector_11.hpp"
-#include "yolo_generic_detector_26.hpp"
+#include "yolo_detectors/yolo_generic_detector_11.hpp"
+#include "yolo_detectors/yolo_generic_detector_26.hpp"
 #include "yolo_generic_callback.hpp"
-#include "../../helpers/json_nlohmann.hpp"
+#include "../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;
 

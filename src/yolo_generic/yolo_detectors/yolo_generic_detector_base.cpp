@@ -11,6 +11,7 @@
 #include "../../helpers/helpers.hpp"
 #include "../../de_common/de_databus/messages.hpp"
 #include "yolo_generic_detector_base.hpp"
+#include "../stability_detector.hpp"
 
 using namespace de::yolo_generic;
 
@@ -28,6 +29,13 @@ bool CYOLOGenericDetectorBase::init(const std::string& cam_path, const std::stri
     m_class_names = classNames;
     m_callback = callback;
     m_exit_thread = false;
+    
+    m_max_frames_without_detection = m_frames_to_skip_between_messages * 2;
+    m_stability_window = std::max(5, m_frames_to_skip_between_messages / 10);
+
+    // Initialize per-instance stability detector with default frame size.
+    m_stability_detector.initializeHeatMap(640, 480);
+    m_stability_detector.setFrameDimensions(640, 480);
 
 #ifdef ONNX_RUNTIME_AVAILABLE
     std::cout << _INFO_CONSOLE_TEXT << "Initializing ONNX Runtime support for " << getModelName() << "... " << _NORMAL_CONSOLE_TEXT_ << std::endl;
@@ -258,6 +266,8 @@ void CYOLOGenericDetectorBase::loadAllowedClassIndices(const Json_de& json_array
     std::cout << _INFO_CONSOLE_BOLD_TEXT << "Loaded " << m_allowed_class_indices.size() 
               << " allowed class indices" << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
+
+    m_stability_detector.loadAllowedClassIndices(json_array);
 }
 
 void CYOLOGenericDetectorBase::setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
@@ -265,6 +275,10 @@ void CYOLOGenericDetectorBase::setAdvancedTrackingParameters(const int frames_to
 {
     m_frames_to_skip_between_messages = frames_to_skip_between_messages <= 0 ? 1 : frames_to_skip_between_messages;
     m_frame_to_skip_between_track_process = frame_to_skip_between_track_process <= 0 ? 1 : frame_to_skip_between_track_process;
+    
+    m_stability_detector.setAdvancedTrackingParameters(
+        m_frames_to_skip_between_messages,
+        m_frame_to_skip_between_track_process);
 
     std::cout << _LOG_CONSOLE_BOLD_TEXT
               << "frames_to_skip_between_messages: " <<  _INFO_CONSOLE_TEXT << m_frames_to_skip_between_messages
@@ -276,6 +290,14 @@ void CYOLOGenericDetectorBase::processFrame(cv::Mat& frame)
 {
     try
     {
+        // Update stability detector frame dimensions when needed.
+        if (m_frame_width != frame.cols || m_frame_height != frame.rows) {
+            m_stability_detector.initializeHeatMap(frame.cols, frame.rows);
+            m_frame_width = frame.cols;
+            m_frame_height = frame.rows;
+            m_stability_detector.setFrameDimensions(frame.cols, frame.rows);
+        }
+
 #ifdef ONNX_RUNTIME_AVAILABLE
         std::vector<Json_de> detections;
 #endif
@@ -348,6 +370,9 @@ void CYOLOGenericDetectorBase::processFrame(cv::Mat& frame)
                     ort_api->ReleaseValue(output_tensors[i]);
                 }
             }
+            
+            // Update candidate tracking every frame detection runs
+            updateDetectionCandidates(detections);
             
             // Send detections via callback and draw on frame
             sendDetectionsCallback(detections);
@@ -431,25 +456,32 @@ void CYOLOGenericDetectorBase::drawDetections(cv::Mat& frame, const std::vector<
     }
 }
 
+void CYOLOGenericDetectorBase::updateDetectionCandidates(const std::vector<Json_de>& detections)
+{
+    m_stability_detector.updateDetectionCandidates(detections);
+}
+
+Json_de CYOLOGenericDetectorBase::getBestStableCandidate() const
+{
+    return m_stability_detector.getBestStableCandidate();
+}
+
 void CYOLOGenericDetectorBase::sendDetectionsCallback(const std::vector<Json_de>& detections)
 {
-    if (!detections.empty() && m_callback != nullptr) {
+    if (m_callback != nullptr) {
         m_message_counter++;
         if (m_message_counter >= m_frames_to_skip_between_messages)
         {
             m_message_counter = 0;
-            m_callback->onTrack(detections);
-            const auto best_it = std::max_element(detections.begin(), detections.end(),
-                [](const Json_de& lhs, const Json_de& rhs)
-                {
-                    const float lconf = lhs.contains("confidence") ? lhs["confidence"].get<float>() : 0.0f;
-                    const float rconf = rhs.contains("confidence") ? rhs["confidence"].get<float>() : 0.0f;
-                    return lconf < rconf;
-                });
-
-            if (best_it != detections.end())
+            
+            if (!detections.empty()) {
+                m_callback->onTrack(detections);
+            }
+            
+            Json_de best_stable = getBestStableCandidate();
+            if (!best_stable.empty())
             {
-                m_callback->onBestObject(*best_it);
+                m_callback->onBestObject(best_stable);
             }
         }
     }
@@ -676,3 +708,78 @@ std::vector<int> CYOLOGenericDetectorBase::nmsBoxes(const std::vector<cv::Rect>&
     return keep;
 }
 #endif
+
+void CYOLOGenericDetectorBase::initializeHeatMap(int frame_width, int frame_height)
+{
+    // Initialize heat grid
+    m_heat_grid.resize(m_heat_grid_size);
+    for (int i = 0; i < m_heat_grid_size; i++) {
+        m_heat_grid[i].resize(m_heat_grid_size);
+    }
+    
+    // Define center region (central 50% of frame)
+    int center_x = frame_width / 4;
+    int center_y = frame_height / 4;
+    int center_w = frame_width / 2;
+    int center_h = frame_height / 2;
+    m_center_region = cv::Rect(center_x, center_y, center_w, center_h);
+    
+    // Initialize heat map visualization
+    m_heat_map = cv::Mat::zeros(frame_height, frame_width, CV_32F);
+}
+
+void CYOLOGenericDetectorBase::updateHeatMap(const std::vector<Json_de>& detections)
+{
+    // Decay existing heat
+    for (auto& row : m_heat_grid) {
+        for (auto& cell : row) {
+            cell.heat_value *= m_heat_decay_rate;
+        }
+    }
+    
+    // Update heat based on current detections
+    for (const auto& detection : detections) {
+        if (!detection.contains("x") || !detection.contains("y") || 
+            !detection.contains("w") || !detection.contains("h")) continue;
+        
+        int x = detection["x"].get<int>();
+        int y = detection["y"].get<int>();
+        int w = detection["w"].get<int>();
+        int h = detection["h"].get<int>();
+        
+        cv::Point center(x + w/2, y + h/2);
+        
+        // Map to grid coordinates
+        int grid_x = (center.x * m_heat_grid_size) / 640;  // Assuming 640x480 base
+        int grid_y = (center.y * m_heat_grid_size) / 480;
+        
+        grid_x = std::max(0, std::min(m_heat_grid_size - 1, grid_x));
+        grid_y = std::max(0, std::min(m_heat_grid_size - 1, grid_y));
+        
+        // Update heat cell
+        m_heat_grid[grid_y][grid_x].heat_value += 1.0f;
+        m_heat_grid[grid_y][grid_x].frame_count++;
+        m_heat_grid[grid_y][grid_x].last_position = cv::Point2f(center.x, center.y);
+    }
+}
+
+float CYOLOGenericDetectorBase::calculatePositionScore(const cv::Rect& bbox) const
+{
+    cv::Point center(bbox.x + bbox.width/2, bbox.y + bbox.height/2);
+    
+    // Check if object is in center region
+    bool in_center = m_center_region.contains(center);
+    float center_bonus = in_center ? m_center_preference_weight : 0.0f;
+    
+    // Get heat at this position
+    int grid_x = (center.x * m_heat_grid_size) / 640;
+    int grid_y = (center.y * m_heat_grid_size) / 480;
+    
+    grid_x = std::max(0, std::min(m_heat_grid_size - 1, grid_x));
+    grid_y = std::max(0, std::min(m_heat_grid_size - 1, grid_y));
+    
+    float heat_score = m_heat_grid[grid_y][grid_x].heat_value / 10.0f;  // Normalize
+    heat_score = std::min(1.0f, heat_score);
+    
+    return center_bonus + heat_score * 0.2f;  // Heat contributes 20% to position score
+}

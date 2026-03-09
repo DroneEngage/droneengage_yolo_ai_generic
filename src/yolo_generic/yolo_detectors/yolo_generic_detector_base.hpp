@@ -11,8 +11,10 @@
 #include <onnxruntime_c_api.h>
 #endif
 
-#include "yolo_generic_callback.hpp"
+#include "../yolo_generic_callback.hpp"
+#include "../stability_detector.hpp"
 #include "../../helpers/json_nlohmann.hpp"
+#include <map>
 
 using Json_de = nlohmann::json;
 
@@ -56,6 +58,11 @@ protected:
     void processFrame(cv::Mat& frame);
     void drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections);
     void sendDetectionsCallback(const std::vector<Json_de>& detections);
+    void updateDetectionCandidates(const std::vector<Json_de>& detections);
+    Json_de getBestStableCandidate() const;
+    void initializeHeatMap(int frame_width, int frame_height);
+    void updateHeatMap(const std::vector<Json_de>& detections);
+    float calculatePositionScore(const cv::Rect& bbox) const;
 
 #ifdef ONNX_RUNTIME_AVAILABLE
     bool initONNXRuntime();
@@ -89,6 +96,40 @@ protected:
     int m_frame_to_skip_between_track_process = 5;
     int m_track_process_counter = 0;
     int m_message_counter = 0;
+
+    CStabilityDetector m_stability_detector;
+    
+    struct DetectionCandidate {
+        std::string class_name;
+        int class_id;
+        float sum_confidence;
+        int consecutive_frames;
+        cv::Rect last_bbox;
+        int frames_since_last_seen;
+        float stability_score;
+    };
+    
+    std::map<int, DetectionCandidate> m_detection_candidates;
+    int m_stability_window = 5;
+    float m_position_tolerance = 50.0f;
+    int m_max_frames_without_detection = 30;
+    
+    // Frame dimensions for coordinate normalization
+    int m_frame_width = 640;
+    int m_frame_height = 480;
+
+    struct HeatMapCell {
+        float heat_value = 0.0f;
+        int frame_count = 0;
+        cv::Point2f last_position;
+    };
+
+    cv::Mat m_heat_map;
+    std::vector<std::vector<HeatMapCell>> m_heat_grid;
+    int m_heat_grid_size = 20;  // 20x20 grid
+    float m_center_preference_weight = 0.3f;  // Weight for center preference
+    float m_heat_decay_rate = 0.95f;  // Heat decay per frame
+    cv::Rect m_center_region;  // Define center region
 
 #ifdef ONNX_RUNTIME_AVAILABLE
     // ONNX Runtime components

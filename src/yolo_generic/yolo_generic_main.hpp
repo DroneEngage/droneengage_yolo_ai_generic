@@ -2,11 +2,13 @@
 #define YOLO_GENERIC_MAIN_H
 
 #include <thread>
-#include "../../de_common/de_databus/de_common_callback.hpp"
+#include "../de_common/de_databus/de_common_callback.hpp"
 #include "yolo_generic_facade.hpp"
 #include "yolo_detector_factory.hpp"
 #include "yolo_generic_callback.hpp"
-#include "../../helpers/json_nlohmann.hpp"
+#include "yolo_detectors/yolo_generic_detector_11.hpp"
+#include "yolo_detectors/yolo_generic_detector_26.hpp"
+#include "../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;
 
