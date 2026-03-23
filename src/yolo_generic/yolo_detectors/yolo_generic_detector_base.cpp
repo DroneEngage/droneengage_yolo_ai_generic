@@ -474,10 +474,23 @@ void CYOLOGenericDetectorBase::sendDetectionsCallback(const std::vector<Json_de>
         if (m_message_counter >= m_frames_to_skip_between_messages)
         {
             m_message_counter = 0;
-            
-            if (!detections.empty()) {
+            const bool object_found = !detections.empty();
+            if (object_found) {
                 m_callback->onTrack(detections);
             }
+
+            if (object_found) {
+                    m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DETECTED);
+#ifdef DDEBUG
+                    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Object Detected." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+#endif
+                } else {
+                    m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_LOST);
+#ifdef DDEBUG
+                    std::cout << _INFO_CONSOLE_BOLD_TEXT << "No Object Found." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+#endif
+                }
+                m_object_found = object_found;
             
             Json_de best_stable = getBestStableCandidate();
             if (!best_stable.empty())
