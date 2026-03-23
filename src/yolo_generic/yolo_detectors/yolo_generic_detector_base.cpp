@@ -223,19 +223,20 @@ void CYOLOGenericDetectorBase::detect()
     
     if (m_callback != nullptr)
     {
-        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DETECTED);
+        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_ENABLED);
     }
 }
 
 void CYOLOGenericDetectorBase::pause()
 {
+    std::cout << "pause" <<std::endl;
     m_is_detection_active = false;
     m_track_process_counter = 0;
     m_message_counter = 0;
     
     if (m_callback != nullptr)
     {
-        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_ENABLED);
+        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DISABLED);
     }
 }
 
