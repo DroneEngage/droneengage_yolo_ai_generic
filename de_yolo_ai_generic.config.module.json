@@ -14,7 +14,7 @@
 
     // Advanced Parameters:
     "advanced_tracking": {
-        "frames_to_skip_between_messages": 150, //optional default: 15
+        "frames_to_skip_between_messages": 5, //optional default: 15
         "frame_to_skip_between_track_process": 1 //optional default: 5
     },
     
@@ -56,7 +56,7 @@
     // "toothbrush"
     // ]
 
-    // "model_path": "best.onnx",
+    // "model_path": "rbest.onnx",
     // "class_names" : [
     // "Drone-1", "Drone-2"
     // ]
