@@ -1,0 +1,41 @@
+{
+    // A name and GUID for this module
+    "module_id"                   : "AI-Generic-RKNN-Detection",
+
+    "s2s_udp_target_ip": "127.0.0.1",
+    "s2s_udp_target_port": "60000",
+    "s2s_udp_listening_ip": "127.0.0.1",
+    "s2s_udp_listening_port": "60055",
+    "s2s_udp_packet_size": "8192",
+
+    // Auto-enable detection on startup
+    "auto_enable_detection": true,
+
+    // Advanced Parameters:
+    "advanced_tracking": {
+        "frames_to_skip_between_messages": 5, //optional default: 15
+        "frame_to_skip_between_track_process": 1 //optional default: 5
+    },
+
+    // Specific Module Parameters
+    //"source_video_device"         : "/dev/video0",
+    //"output_video_device"         : "/dev/video4",
+    "source_video_device_name"    : "DE-TRK",
+    "output_video_device_name"    : "DE-AI",
+
+    // AI-MODEL
+    "model_path": "yolo26n.rknn",
+    "class_names" : [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush"
+    ]
+}

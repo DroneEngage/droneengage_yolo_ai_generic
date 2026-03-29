@@ -96,6 +96,8 @@ set(CMAKE_CXX_EXTENSIONS        OFF)
 option(USE_ONNX_GPU "Enable ONNX Runtime CUDA support" ON)
 option(DDEBUG       "Enable detailed debug output"     OFF)
 option(BUILD_TESTS  "Build test binaries"             OFF)
+option(BUILD_RKNN_APP "Build separate RKNN app target" ON)
+option(REQUIRE_RKNN_SDK "Fail build when RKNN SDK is missing" OFF)
 
 # ──────────────────────────────────────────────────────────────
 # Dependencies
@@ -107,8 +109,9 @@ message(STATUS "OpenCV version: ${OpenCV_VERSION}")
 message(STATUS "OpenCV include dirs: ${OpenCV_INCLUDE_DIRS}")
 
 # ──────────────────────────────────────────────────────────────
-# ONNX Runtime (force 1.18.1 GPU for CUDA 11.8)
+# ONNX Runtime (force 1.18.1 GPU for CUDA 11.8) - only for ONNX app
 # ──────────────────────────────────────────────────────────────
+if(NOT BUILD_RKNN_APP)
 set(ONNXRUNTIME_ROOT "/opt/onnxruntime-gpu-1.18.1")
 
 find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_c_api.h
@@ -137,6 +140,9 @@ if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIBRARY AND ONNXRUNTIME_PROVIDERS_CUD
 else()
     message(FATAL_ERROR "ONNX Runtime 1.18.1 GPU not found in ${ONNXRUNTIME_ROOT}")
 endif()
+else()
+    message(STATUS "Skipping ONNX Runtime for RKNN build")
+endif()
 
 # ──────────────────────────────────────────────────────────────
 # Sources (non-recursive GLOB – fast & reliable)
@@ -152,6 +158,9 @@ file(GLOB SOURCES
 # ──────────────────────────────────────────────────────────────
 # Target – SHARED library (.so)
 # ──────────────────────────────────────────────────────────────
+# Generic ONNX executable (only when not building RKNN app)
+# ──────────────────────────────────────────────────────────────
+if(NOT BUILD_RKNN_APP)
 add_executable(de_yolo_generic ${SOURCES})
 
 target_include_directories(de_yolo_generic
@@ -205,6 +214,82 @@ configure_file(
     "${PROJECT_SOURCE_DIR}/bin/de_yolo_ai_generic.config.module.json"
     COPYONLY
 )
+else()
+    message(STATUS "Skipping de_yolo_generic target for RKNN build")
+endif()
+
+if(BUILD_RKNN_APP)
+    set(RKNN_SOURCES
+        "src/main_rknn.cpp"
+        "src/helpers/*.cpp"
+        "src/de_common/de_databus/*.cpp"
+        "src/yolo_generic/video.cpp"
+        "src/yolo_generic_rknn/*.cpp"
+    )
+
+    file(GLOB RKNN_APP_SOURCES ${RKNN_SOURCES})
+
+    add_executable(de_yolo_generic_rknn ${RKNN_APP_SOURCES})
+
+    target_include_directories(de_yolo_generic_rknn
+        PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${OpenCV_INCLUDE_DIRS}
+    )
+
+    target_compile_definitions(de_yolo_generic_rknn
+        PRIVATE
+            $<$<BOOL:${DDEBUG}>:DDEBUG>
+            $<$<CONFIG:DEBUG>:DEBUG>
+            $<$<CONFIG:RELEASE>:RELEASE>
+            __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+
+    target_compile_options(de_yolo_generic_rknn
+        PRIVATE
+            -Wall -Wextra
+            -Wno-unused-parameter
+            $<$<CONFIG:DEBUG>:-g3 -Og>
+            $<$<CONFIG:RELEASE>:-O3 -march=native -mtune=native>
+    )
+
+    target_link_libraries(de_yolo_generic_rknn PRIVATE
+        ${OpenCV_LIBS}
+        Threads::Threads
+    )
+
+    find_path(RKNN_INCLUDE_DIR rknn_api.h
+        PATHS /usr/include /usr/local/include /opt/rknpu2/include
+    )
+
+    find_library(RKNN_RUNTIME_LIBRARY NAMES rknnrt
+        PATHS /usr/lib /usr/local/lib /usr/lib/aarch64-linux-gnu /opt/rknpu2/lib
+    )
+
+    if(RKNN_INCLUDE_DIR AND RKNN_RUNTIME_LIBRARY)
+        target_compile_definitions(de_yolo_generic_rknn PRIVATE RKNN_RUNTIME_AVAILABLE)
+        target_include_directories(de_yolo_generic_rknn PRIVATE ${RKNN_INCLUDE_DIR})
+        target_link_libraries(de_yolo_generic_rknn PRIVATE ${RKNN_RUNTIME_LIBRARY})
+        message(STATUS "RKNN SDK detected for de_yolo_generic_rknn")
+        message(STATUS "  RKNN Include: ${RKNN_INCLUDE_DIR}")
+        message(STATUS "  RKNN Library: ${RKNN_RUNTIME_LIBRARY}")
+    else()
+        message(WARNING "RKNN SDK not detected. de_yolo_generic_rknn will build in mock mode (no RKNN runtime).")
+        if(REQUIRE_RKNN_SDK)
+            message(FATAL_ERROR "REQUIRE_RKNN_SDK is ON but RKNN SDK was not found.")
+        endif()
+    endif()
+
+    set_target_properties(de_yolo_generic_rknn PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin"
+    )
+
+    configure_file(
+        de_yolo_ai_generic_rknn.config.module.json
+        "${PROJECT_SOURCE_DIR}/bin/de_yolo_ai_generic_rknn.config.module.json"
+        COPYONLY
+    )
+endif()
 
 # ──────────────────────────────────────────────────────────────
 # Optional Test Targets
@@ -246,6 +331,7 @@ message(STATUS "Build type           : ${CMAKE_BUILD_TYPE}")
 message(STATUS "ONNX Runtime support : ${ONNXRUNTIME_FOUND} (GPU=${USE_ONNX_GPU})")
 message(STATUS "OpenCV               : ${OpenCV_VERSION}")
 message(STATUS "Version              : ${__APP__VERSION__}")
+message(STATUS "Build RKNN app       : ${BUILD_RKNN_APP}")
 message(STATUS "${Yellow}===================================================${ColourReset}")
 
 # ──────────────────────────────────────────────────────────────
