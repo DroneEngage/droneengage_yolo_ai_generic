@@ -51,7 +51,12 @@ bool CYOLOGenericRKNNDetector::init(const std::string& cam_path,
         return false;
     }
 
-    m_video_capture.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M','J','P','G'));
+    m_video_capture.set(cv::CAP_PROP_BUFFERSIZE, 1);
+    bool using_yuyv_capture = m_video_capture.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('Y','U','Y','V'));
+    if (!using_yuyv_capture)
+    {
+        m_video_capture.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M','J','P','G'));
+    }
     m_video_capture.set(cv::CAP_PROP_FRAME_WIDTH, 640);
     m_video_capture.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
     m_video_capture.set(cv::CAP_PROP_FPS, 30);
@@ -242,18 +247,22 @@ void CYOLOGenericRKNNDetector::processFrame(cv::Mat& frame)
 #ifdef RKNN_RUNTIME_AVAILABLE
     if (m_rknn_ready)
     {
-        cv::Mat resized;
-        cv::resize(frame, resized, cv::Size(m_input_width, m_input_height));
-        cv::Mat rgb;
-        cv::cvtColor(resized, rgb, cv::COLOR_BGR2RGB);
+        const cv::Mat* input_bgr = &frame;
+        if (frame.cols != m_input_width || frame.rows != m_input_height)
+        {
+            cv::resize(frame, m_rknn_resized_frame, cv::Size(m_input_width, m_input_height), 0.0, 0.0, cv::INTER_LINEAR);
+            input_bgr = &m_rknn_resized_frame;
+        }
+
+        cv::cvtColor(*input_bgr, m_rknn_rgb_frame, cv::COLOR_BGR2RGB);
 
         rknn_input input = {};
         input.index = 0;
         input.type = RKNN_TENSOR_UINT8;
-        input.size = static_cast<uint32_t>(rgb.total() * rgb.elemSize());
+        input.size = static_cast<uint32_t>(m_rknn_rgb_frame.total() * m_rknn_rgb_frame.elemSize());
         input.fmt = RKNN_TENSOR_NHWC;
         input.pass_through = 0;
-        input.buf = rgb.data;
+        input.buf = m_rknn_rgb_frame.data;
 
         int ret = rknn_inputs_set(m_rknn_ctx, 1, &input);
         if (ret < 0)
@@ -521,7 +530,7 @@ bool CYOLOGenericRKNNDetector::initRKNNRuntime()
 
         rknn_output& out = m_rknn_outputs[i];
         std::memset(&out, 0, sizeof(out));
-        out.want_float = 1;
+        out.want_float = (attr.type == RKNN_TENSOR_INT8 || attr.type == RKNN_TENSOR_UINT8) ? 0 : 1;
         out.is_prealloc = 0;
         out.index = i;
     }
@@ -558,17 +567,47 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
 
     for (size_t out_idx = 0; out_idx < outputs.size() && out_idx < m_output_attrs.size(); ++out_idx)
     {
-        const float* data = reinterpret_cast<const float*>(outputs[out_idx].buf);
+        const auto& attr = m_output_attrs[out_idx];
+        const void* data = outputs[out_idx].buf;
         if (data == nullptr)
         {
             continue;
         }
 
-        const auto& attr = m_output_attrs[out_idx];
         if (attr.n_dims < 2)
         {
             continue;
         }
+
+        const float scale = attr.scale;
+        const int32_t zero_point = attr.zp;
+        const bool is_forced_float_output = (outputs[out_idx].want_float != 0);
+        const bool is_float_output = is_forced_float_output || (attr.type == RKNN_TENSOR_FLOAT32);
+        const bool is_int8_output = (attr.type == RKNN_TENSOR_INT8);
+        const bool is_uint8_output = (attr.type == RKNN_TENSOR_UINT8);
+
+        if (!is_float_output && !is_int8_output && !is_uint8_output)
+        {
+            continue;
+        }
+
+        auto value_at_linear = [&](int index) -> float
+        {
+            if (is_float_output)
+            {
+                const float* f = reinterpret_cast<const float*>(data);
+                return f[index];
+            }
+
+            if (is_int8_output)
+            {
+                const int8_t* q = reinterpret_cast<const int8_t*>(data);
+                return (static_cast<float>(q[index]) - static_cast<float>(zero_point)) * scale;
+            }
+
+            const uint8_t* q = reinterpret_cast<const uint8_t*>(data);
+            return (static_cast<float>(q[index]) - static_cast<float>(zero_point)) * scale;
+        };
 
         int channels = 0;
         int num_boxes = 0;
@@ -583,12 +622,12 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
             {
                 for (int i = 0; i < 300; ++i)
                 {
-                    const float x1 = data[i * 6 + 0];
-                    const float y1 = data[i * 6 + 1];
-                    const float x2 = data[i * 6 + 2];
-                    const float y2 = data[i * 6 + 3];
-                    const float confidence = data[i * 6 + 4];
-                    const int class_id = static_cast<int>(data[i * 6 + 5]);
+                    const float x1 = value_at_linear(i * 6 + 0);
+                    const float y1 = value_at_linear(i * 6 + 1);
+                    const float x2 = value_at_linear(i * 6 + 2);
+                    const float y2 = value_at_linear(i * 6 + 3);
+                    const float confidence = value_at_linear(i * 6 + 4);
+                    const int class_id = static_cast<int>(value_at_linear(i * 6 + 5));
 
                     if (confidence < m_confidence_threshold)
                     {
@@ -641,7 +680,10 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
         {
             const int num_detections = 8400;
             const int attr_total_values = static_cast<int>(attr.n_elems);
-            const int buffer_total_values = static_cast<int>(outputs[out_idx].size / sizeof(float));
+            const int element_size = is_float_output ? static_cast<int>(sizeof(float)) : static_cast<int>(sizeof(uint8_t));
+            const int buffer_total_values = element_size > 0
+                                                ? static_cast<int>(outputs[out_idx].size / static_cast<uint32_t>(element_size))
+                                                : 0;
             const int total_values = (buffer_total_values > 0) ? buffer_total_values : attr_total_values;
 
             if (total_values <= 0)
@@ -682,19 +724,19 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                 }
                 
                 // Extract center-based box coordinates
-                const float cx = data[base_offset + 0];
-                const float cy = data[base_offset + 1];
-                const float w = data[base_offset + 2];
-                const float h = data[base_offset + 3];
+                const float cx = value_at_linear(base_offset + 0);
+                const float cy = value_at_linear(base_offset + 1);
+                const float w = value_at_linear(base_offset + 2);
+                const float h = value_at_linear(base_offset + 3);
                 
-                const float objectness = has_objectness_flat ? data[base_offset + 4] : 1.0f;
+                const float objectness = has_objectness_flat ? value_at_linear(base_offset + 4) : 1.0f;
 
                 // Find best class score
                 int best_class = -1;
                 float best_class_score = 0.0f;
                 for (int c = 0; c < class_count_flat; ++c)
                 {
-                    const float cls_score = data[base_offset + class_offset_flat + c];
+                    const float cls_score = value_at_linear(base_offset + class_offset_flat + c);
                     if (cls_score > best_class_score)
                     {
                         best_class_score = cls_score;
@@ -764,9 +806,9 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
         {
             if (channel_first)
             {
-                return data[channel_index * num_boxes + box_index];
+                return value_at_linear(channel_index * num_boxes + box_index);
             }
-            return data[box_index * channels + channel_index];
+            return value_at_linear(box_index * channels + channel_index);
         };
 
         for (int i = 0; i < num_boxes; ++i)

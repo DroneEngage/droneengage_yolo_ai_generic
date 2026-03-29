@@ -85,6 +85,8 @@ private:
 
     cv::VideoCapture m_video_capture;
     cv::VideoWriter m_video_writer;
+    cv::Mat m_rknn_resized_frame;
+    cv::Mat m_rknn_rgb_frame;
 
     int m_frames_to_skip_between_messages = 15;
     int m_frame_to_skip_between_track_process = 5;
