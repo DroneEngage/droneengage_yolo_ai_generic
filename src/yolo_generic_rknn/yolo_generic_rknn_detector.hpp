@@ -89,7 +89,7 @@ private:
     cv::Mat m_rknn_rgb_frame;
 
     int m_frames_to_skip_between_messages = 15;
-    int m_frame_to_skip_between_track_process = 5;
+    int m_frame_to_skip_between_track_process = 1;
     int m_track_process_counter = 0;
     int m_message_counter = 0;
 
@@ -97,6 +97,10 @@ private:
     float m_nms_threshold = 0.4f;
     int m_input_width = 640;
     int m_input_height = 640;
+    bool m_benchmark_npu_only = false;
+    bool m_benchmark_disable_draw = false;
+    bool m_benchmark_disable_callback = false;
+    bool m_benchmark_disable_writer = false;
 
 #ifdef RKNN_RUNTIME_AVAILABLE
     rknn_context m_rknn_ctx = 0;
@@ -107,6 +111,12 @@ private:
     std::vector<rknn_output> m_rknn_outputs;
     std::vector<unsigned char> m_model_data;
     bool m_warned_unsupported_layout = false;
+    
+    // Inference timing variables
+    std::chrono::high_resolution_clock::time_point m_inference_start_time;
+    std::chrono::duration<double, std::milli> m_inference_time{0};
+    int m_inference_count = 0;
+    double m_avg_inference_time = 0.0;
 #endif
 };
 

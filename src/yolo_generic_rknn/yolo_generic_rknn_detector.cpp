@@ -4,6 +4,7 @@
 #include <fstream>
 #include <numeric>
 #include <cstring>
+#include <cstdlib>
 #include <thread>
 #include <chrono>
 #include "../helpers/colors.hpp"
@@ -32,6 +33,46 @@ bool CYOLOGenericRKNNDetector::init(const std::string& cam_path,
     m_class_names = classNames;
     m_callback = callback;
     m_exit_thread = false;
+
+    auto read_env_flag = [](const char* name) -> bool
+    {
+        const char* value = std::getenv(name);
+        if (value == nullptr)
+        {
+            return false;
+        }
+
+        if (std::strcmp(value, "1") == 0 ||
+            std::strcmp(value, "true") == 0 ||
+            std::strcmp(value, "TRUE") == 0 ||
+            std::strcmp(value, "yes") == 0 ||
+            std::strcmp(value, "YES") == 0 ||
+            std::strcmp(value, "on") == 0 ||
+            std::strcmp(value, "ON") == 0)
+        {
+            return true;
+        }
+
+        return false;
+    };
+
+    m_benchmark_npu_only = read_env_flag("DE_YOLO_BENCHMARK_NPU_ONLY");
+    m_benchmark_disable_draw = read_env_flag("DE_YOLO_BENCHMARK_DISABLE_DRAW");
+    m_benchmark_disable_callback = read_env_flag("DE_YOLO_BENCHMARK_DISABLE_CALLBACK");
+    m_benchmark_disable_writer = read_env_flag("DE_YOLO_BENCHMARK_DISABLE_WRITER");
+
+    if (m_benchmark_npu_only)
+    {
+        m_benchmark_disable_draw = true;
+        m_benchmark_disable_callback = true;
+    }
+
+    std::cout << _INFO_CONSOLE_TEXT
+              << "Benchmark flags: npu_only=" << (m_benchmark_npu_only ? "1" : "0")
+              << " draw_off=" << (m_benchmark_disable_draw ? "1" : "0")
+              << " callback_off=" << (m_benchmark_disable_callback ? "1" : "0")
+              << " writer_off=" << (m_benchmark_disable_writer ? "1" : "0")
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
 #ifdef RKNN_RUNTIME_AVAILABLE
     m_rknn_ready = false;
@@ -171,12 +212,12 @@ int CYOLOGenericRKNNDetector::run()
                 m_track_process_counter = 0;
                 processFrame(frame);
             }
-            else if (m_video_writer.isOpened())
+            else if (!m_benchmark_disable_writer && m_video_writer.isOpened())
             {
                 m_video_writer.write(frame);
             }
         }
-        else if (m_video_writer.isOpened())
+        else if (!m_benchmark_disable_writer && m_video_writer.isOpened())
         {
             m_video_writer.write(frame);
         }
@@ -271,6 +312,9 @@ void CYOLOGenericRKNNDetector::processFrame(cv::Mat& frame)
         }
         else
         {
+            // Start inference timing
+            m_inference_start_time = std::chrono::high_resolution_clock::now();
+            
             ret = rknn_run(m_rknn_ctx, nullptr);
             if (ret < 0)
             {
@@ -278,6 +322,21 @@ void CYOLOGenericRKNNDetector::processFrame(cv::Mat& frame)
             }
             else
             {
+                // End inference timing and calculate duration
+                auto inference_end_time = std::chrono::high_resolution_clock::now();
+                m_inference_time = inference_end_time - m_inference_start_time;
+                m_inference_count++;
+                m_avg_inference_time = (m_avg_inference_time * (m_inference_count - 1) + m_inference_time.count()) / m_inference_count;
+                
+                // Output inference time
+                std::cout << _INFO_CONSOLE_TEXT << "NN Inference Time: " 
+                          << _LOG_CONSOLE_BOLD_TEXT << m_inference_time.count() << " ms"
+                          << _NORMAL_CONSOLE_TEXT_ << " | Average: " 
+                          << _LOG_CONSOLE_BOLD_TEXT << m_avg_inference_time << " ms"
+                          << _NORMAL_CONSOLE_TEXT_ << " | Count: " 
+                          << _LOG_CONSOLE_BOLD_TEXT << m_inference_count
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                
                 ret = rknn_outputs_get(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data(), nullptr);
                 if (ret < 0)
                 {
@@ -285,9 +344,20 @@ void CYOLOGenericRKNNDetector::processFrame(cv::Mat& frame)
                 }
                 else
                 {
-                    detections = postprocessOutput(m_rknn_outputs, frame.cols, frame.rows);
-                    drawDetections(frame, detections);
-                    sendDetectionsCallback(detections);
+                    if (!m_benchmark_npu_only)
+                    {
+                        detections = postprocessOutput(m_rknn_outputs, frame.cols, frame.rows);
+
+                        if (!m_benchmark_disable_draw)
+                        {
+                            drawDetections(frame, detections);
+                        }
+
+                        if (!m_benchmark_disable_callback)
+                        {
+                            sendDetectionsCallback(detections);
+                        }
+                    }
                 }
 
                 rknn_outputs_release(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data());
@@ -298,7 +368,7 @@ void CYOLOGenericRKNNDetector::processFrame(cv::Mat& frame)
     (void)detections;
 #endif
 
-    if (m_video_writer.isOpened())
+    if (!m_benchmark_disable_writer && m_video_writer.isOpened())
     {
         m_video_writer.write(frame);
     }
@@ -489,6 +559,21 @@ bool CYOLOGenericRKNNDetector::initRKNNRuntime()
         return false;
     }
 
+// Force the NPU to use all 3 cores on the RK3588 (Core 0, 1, and 2)
+    // The enum value for RKNN_NPU_CORE_0_1_2 is typically 3 or 7 depending on the SDK version, 
+    // but RKNN_NPU_CORE_ALL (0xFFFF) is the safest brute-force method.
+    ret = rknn_set_core_mask(m_rknn_ctx, RKNN_NPU_CORE_ALL);
+    if (ret < 0)
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Warning: rknn_set_core_mask failed: " << ret 
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    else
+    {
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Success: rknn_set_core_mask applied across all cores!"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+
     std::memset(&m_io_num, 0, sizeof(m_io_num));
     ret = rknn_query(m_rknn_ctx, RKNN_QUERY_IN_OUT_NUM, &m_io_num, sizeof(m_io_num));
     if (ret < 0)
@@ -579,6 +664,32 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
             continue;
         }
 
+        // Log tensor format for debugging
+        std::cout << _INFO_CONSOLE_TEXT << "Output tensor " << out_idx 
+                  << ": dims=" << attr.n_dims;
+        for (int d = 0; d < attr.n_dims; ++d)
+        {
+            std::cout << "[" << attr.dims[d] << "]";
+        }
+        std::cout << " type=" << attr.type << " n_elems=" << attr.n_elems
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+        // Detect YOLOv5 from model name or output characteristics
+        bool is_yolov5 = false;
+        if (m_model_path.find("yolo5") != std::string::npos || 
+            m_model_path.find("yolov5") != std::string::npos)
+        {
+            is_yolov5 = true;
+            std::cout << _INFO_CONSOLE_TEXT << "Detected YOLOv5 model from name: " << m_model_path
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+        else if (attr.n_dims == 2 && attr.dims[0] == 1 && attr.dims[1] == 25200)
+        {
+            is_yolov5 = true;
+            std::cout << _INFO_CONSOLE_TEXT << "Detected YOLOv5 model from output shape [1,25200]"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+
         const float scale = attr.scale;
         const int32_t zero_point = attr.zp;
         const bool is_forced_float_output = (outputs[out_idx].want_float != 0);
@@ -613,7 +724,147 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
         int num_boxes = 0;
         bool channel_first = false;
 
-        if (attr.n_dims == 3)
+        if (attr.n_dims == 4 && is_yolov5 && attr.dims[1] == 255)
+        {
+            // YOLOv5 multi-scale output: [1][255][H][W] where 255 = 3 anchors * 85 values
+            const int grid_h = static_cast<int>(attr.dims[2]);
+            const int grid_w = static_cast<int>(attr.dims[3]);
+            const int num_anchors = 3;
+            const int values_per_anchor = 85; // 4 bbox + 1 obj + 80 classes
+            const float stride_x = static_cast<float>(m_input_width) / static_cast<float>(grid_w);
+            const float stride_y = static_cast<float>(m_input_height) / static_cast<float>(grid_h);
+
+            // Standard YOLOv5 anchors for 640 input, selected by stride.
+            static const float yolo5_anchors[3][3][2] =
+            {
+                {{10.0f, 13.0f}, {16.0f, 30.0f}, {33.0f, 23.0f}},
+                {{30.0f, 61.0f}, {62.0f, 45.0f}, {59.0f, 119.0f}},
+                {{116.0f, 90.0f}, {156.0f, 198.0f}, {373.0f, 326.0f}}
+            };
+
+            int anchor_set_idx = 0;
+            if (stride_x >= 24.0f || stride_y >= 24.0f)
+            {
+                anchor_set_idx = 2;
+            }
+            else if (stride_x >= 12.0f || stride_y >= 12.0f)
+            {
+                anchor_set_idx = 1;
+            }
+
+            auto sigmoid = [](float x) -> float
+            {
+                return 1.0f / (1.0f + std::exp(-x));
+            };
+
+            auto maybe_sigmoid = [&](float x) -> float
+            {
+                // Some RKNN YOLOv5 exports already output [0..1] probabilities.
+                // Apply sigmoid only for logit-like values.
+                return (x < 0.0f || x > 1.0f) ? sigmoid(x) : x;
+            };
+
+            auto value_at_grid = [&](int anchor, int item, int gy, int gx) -> float
+            {
+                const int channel = anchor * values_per_anchor + item;
+                const int index = (channel * grid_h + gy) * grid_w + gx;
+                return value_at_linear(index);
+            };
+
+            int accepted_from_tensor = 0;
+            
+            std::cout << _INFO_CONSOLE_TEXT << "Processing YOLOv5 grid [" << grid_h << "x" << grid_w 
+                      << "] with " << num_anchors << " anchors"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            
+            for (int anchor = 0; anchor < num_anchors; ++anchor)
+            {
+                for (int gy = 0; gy < grid_h; ++gy)
+                {
+                    for (int gx = 0; gx < grid_w; ++gx)
+                    {
+                        // Extract raw prediction values from NCHW tensor layout.
+                        const float raw_x = value_at_grid(anchor, 0, gy, gx);
+                        const float raw_y = value_at_grid(anchor, 1, gy, gx);
+                        const float raw_w = value_at_grid(anchor, 2, gy, gx);
+                        const float raw_h = value_at_grid(anchor, 3, gy, gx);
+                        const float raw_obj = value_at_grid(anchor, 4, gy, gx);
+
+                        const float objectness = maybe_sigmoid(raw_obj);
+                        if (objectness < m_confidence_threshold)
+                        {
+                            continue;
+                        }
+                        
+                        // Find best class
+                        int best_class = -1;
+                        float best_class_score = 0.0f;
+                        for (int c = 0; c < 80; ++c)
+                        {
+                            const float cls_score = maybe_sigmoid(value_at_grid(anchor, 5 + c, gy, gx));
+                            if (cls_score > best_class_score)
+                            {
+                                best_class_score = cls_score;
+                                best_class = c;
+                            }
+                        }
+                        
+                        const float confidence = objectness * best_class_score;
+                        if (confidence < m_confidence_threshold)
+                        {
+                            continue;
+                        }
+                        
+                        if (!m_allowed_class_indices.empty() &&
+                            m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
+                        {
+                            continue;
+                        }
+                        
+                        // YOLOv5 decode with anchors and strides.
+                        const float sx = maybe_sigmoid(raw_x);
+                        const float sy = maybe_sigmoid(raw_y);
+                        const float sw = maybe_sigmoid(raw_w);
+                        const float sh = maybe_sigmoid(raw_h);
+
+                        const float anchor_w = yolo5_anchors[anchor_set_idx][anchor][0];
+                        const float anchor_h = yolo5_anchors[anchor_set_idx][anchor][1];
+
+                        const float cx_pixel = ((sx * 2.0f) - 0.5f + static_cast<float>(gx)) * stride_x;
+                        const float cy_pixel = ((sy * 2.0f) - 0.5f + static_cast<float>(gy)) * stride_y;
+                        const float w_pixel = (sw * 2.0f) * (sw * 2.0f) * anchor_w;
+                        const float h_pixel = (sh * 2.0f) * (sh * 2.0f) * anchor_h;
+                        
+                        // Sample-style scaling (input/original ratios).
+                        const float scale_w = static_cast<float>(m_input_width) / static_cast<float>(std::max(1, original_width));
+                        const float scale_h = static_cast<float>(m_input_height) / static_cast<float>(std::max(1, original_height));
+                        
+                        int x = static_cast<int>((cx_pixel - (w_pixel * 0.5f)) / scale_w);
+                        int y = static_cast<int>((cy_pixel - (h_pixel * 0.5f)) / scale_h);
+                        int bw = static_cast<int>(w_pixel / scale_w);
+                        int bh = static_cast<int>(h_pixel / scale_h);
+                        
+                        x = std::max(0, std::min(x, original_width - 1));
+                        y = std::max(0, std::min(y, original_height - 1));
+                        bw = std::max(1, std::min(bw, original_width - x));
+                        bh = std::max(1, std::min(bh, original_height - y));
+                        
+                        ++accepted_from_tensor;
+
+                        boxes.emplace_back(x, y, bw, bh);
+                        scores.push_back(confidence);
+                        class_ids.push_back(best_class);
+                    }
+                }
+            }
+
+            std::cout << _INFO_CONSOLE_TEXT
+                      << "YOLOv5 grid [" << grid_h << "x" << grid_w << "] accepted boxes=" << accepted_from_tensor
+                      << " stride=(" << stride_x << "," << stride_y << ")"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            continue;
+        }
+        else if (attr.n_dims == 3)
         {
             const int d1 = static_cast<int>(attr.dims[1]);
             const int d2 = static_cast<int>(attr.dims[2]);
@@ -676,8 +927,151 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                 continue;
             }
         }
+        else if (is_yolov5 && attr.n_dims == 2 && attr.dims[0] == 1 && 
+                 (attr.dims[1] == 25200 || attr.dims[1] >= 2100000))
+        {
+            // YOLOv5 format: [1, 25200] with 85 channels per detection (normalized coordinates)
+            // Or flattened: [1, 2142000] where 25200 * 85 = 2142000
+            const int num_detections = (attr.dims[1] == 25200) ? 25200 : (attr.dims[1] / 85);
+            std::cout << _INFO_CONSOLE_TEXT << "Processing YOLOv5 with " << num_detections << " detections"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            const int attr_total_values = static_cast<int>(attr.n_elems);
+            const int element_size = is_float_output ? static_cast<int>(sizeof(float)) : static_cast<int>(sizeof(uint8_t));
+            const int buffer_total_values = element_size > 0
+                                                ? static_cast<int>(outputs[out_idx].size / static_cast<uint32_t>(element_size))
+                                                : 0;
+            const int total_values = (buffer_total_values > 0) ? buffer_total_values : attr_total_values;
+
+            if (total_values <= 0)
+            {
+                continue;
+            }
+
+            // For YOLOv5, expect either:
+            // - Packed format: [1, 25200, 85] -> total_values = 25200 * 85 = 2142000
+            // - Flattened format: [1, 2142000] -> total_values = 2142000
+            const int expected_total = num_detections * 85;
+            if (total_values < expected_total)
+            {
+                if (!m_warned_unsupported_layout)
+                {
+                    std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "YOLOv5: Insufficient data. Got "
+                              << total_values << ", expected " << expected_total << " (25200 * 85)"
+                              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    m_warned_unsupported_layout = true;
+                }
+                continue;
+            }
+
+            const int channels_per_detection = total_values / num_detections;
+            std::cout << _INFO_CONSOLE_TEXT << "YOLOv5: " << num_detections << " detections, "
+                      << channels_per_detection << " channels per detection"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+            auto sigmoid_flat = [](float x) -> float
+            {
+                return 1.0f / (1.0f + std::exp(-x));
+            };
+
+            auto maybe_sigmoid_flat = [&](float x) -> float
+            {
+                return (x < 0.0f || x > 1.0f) ? sigmoid_flat(x) : x;
+            };
+
+            int accepted_flat = 0;
+
+            // YOLOv5: 4(bbox) + 1(objectness) + 80(classes) = 85
+            for (int i = 0; i < num_detections; ++i)
+            {
+                const int base_offset = i * channels_per_detection;
+                if ((base_offset + channels_per_detection) > total_values)
+                {
+                    break;
+                }
+                
+                const float cx_raw = value_at_linear(base_offset + 0);
+                const float cy_raw = value_at_linear(base_offset + 1);
+                const float w_raw = value_at_linear(base_offset + 2);
+                const float h_raw = value_at_linear(base_offset + 3);
+                const float obj_raw = value_at_linear(base_offset + 4);
+
+                // Handle both logits and already-sigmoid outputs.
+                const float objectness = maybe_sigmoid_flat(obj_raw);
+
+                // Find best class score
+                int best_class = -1;
+                float best_class_score = 0.0f;
+                for (int c = 0; c < 80; ++c)
+                {
+                    const float cls_raw = value_at_linear(base_offset + 5 + c);
+                    const float cls_score = maybe_sigmoid_flat(cls_raw);
+                    if (cls_score > best_class_score)
+                    {
+                        best_class_score = cls_score;
+                        best_class = c;
+                    }
+                }
+                
+                if (best_class < 0)
+                {
+                    continue;
+                }
+                
+                const float confidence = objectness * best_class_score;
+                if (confidence < m_confidence_threshold)
+                {
+                    continue;
+                }
+                
+                if (!m_allowed_class_indices.empty() &&
+                    m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
+                {
+                    continue;
+                }
+                
+                // Adaptive coordinate interpretation for flattened YOLOv5 exports:
+                // - normalized [0..1]
+                // - direct pixel values in model input space
+                const bool normalized_coords =
+                    (cx_raw >= 0.0f && cx_raw <= 1.0f) &&
+                    (cy_raw >= 0.0f && cy_raw <= 1.0f) &&
+                    (w_raw >= 0.0f && w_raw <= 1.5f) &&
+                    (h_raw >= 0.0f && h_raw <= 1.5f);
+
+                const float cx_pixel = normalized_coords ? (cx_raw * static_cast<float>(m_input_width)) : cx_raw;
+                const float cy_pixel = normalized_coords ? (cy_raw * static_cast<float>(m_input_height)) : cy_raw;
+                const float w_pixel = normalized_coords ? (w_raw * static_cast<float>(m_input_width)) : w_raw;
+                const float h_pixel = normalized_coords ? (h_raw * static_cast<float>(m_input_height)) : h_raw;
+                
+                // Sample-style scaling (input/original ratios).
+                const float scale_w = static_cast<float>(m_input_width) / static_cast<float>(std::max(1, original_width));
+                const float scale_h = static_cast<float>(m_input_height) / static_cast<float>(std::max(1, original_height));
+                
+                int x = static_cast<int>((cx_pixel - (w_pixel * 0.5f)) / scale_w);
+                int y = static_cast<int>((cy_pixel - (h_pixel * 0.5f)) / scale_h);
+                int bw = static_cast<int>(w_pixel / scale_w);
+                int bh = static_cast<int>(h_pixel / scale_h);
+                
+                x = std::max(0, std::min(x, original_width - 1));
+                y = std::max(0, std::min(y, original_height - 1));
+                bw = std::max(1, std::min(bw, original_width - x));
+                bh = std::max(1, std::min(bh, original_height - y));
+                
+                ++accepted_flat;
+
+                boxes.emplace_back(x, y, bw, bh);
+                scores.push_back(confidence);
+                class_ids.push_back(best_class);
+            }
+
+            std::cout << _INFO_CONSOLE_TEXT << "YOLOv5 flattened accepted boxes=" << accepted_flat
+                      << " out_of=" << num_detections
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            continue;
+        }
         else if (attr.n_dims == 2 && attr.dims[0] == 1 && attr.dims[1] == 8400)
         {
+            // YOLO11/YOLO26 format: [1, 8400] with channels packed per detection (pixel coordinates)
             const int num_detections = 8400;
             const int attr_total_values = static_cast<int>(attr.n_elems);
             const int element_size = is_float_output ? static_cast<int>(sizeof(float)) : static_cast<int>(sizeof(uint8_t));
@@ -714,7 +1108,7 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                 continue;
             }
 
-            // Flattened YOLO format: [1, 8400] with channels packed per detection.
+            // Flattened YOLO11/YOLO26 format: [1, 8400] with channels packed per detection (pixel coordinates)
             for (int i = 0; i < num_detections; ++i)
             {
                 const int base_offset = i * channels_per_detection;
@@ -723,7 +1117,7 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                     break;
                 }
                 
-                // Extract center-based box coordinates
+                // Extract center-based box coordinates (already in pixels)
                 const float cx = value_at_linear(base_offset + 0);
                 const float cy = value_at_linear(base_offset + 1);
                 const float w = value_at_linear(base_offset + 2);
