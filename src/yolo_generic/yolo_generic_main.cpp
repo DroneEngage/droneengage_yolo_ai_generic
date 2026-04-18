@@ -24,13 +24,8 @@ bool CYOLOGeneric_Main::init()
         if (source_index >= 0)
         {
             source_video_device = std::string("/dev/video") + std::to_string(source_index);
-            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using source_video_device_name:" << _INFO_CONSOLE_TEXT 
-                      << source_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        }
-        else
-        {
-            std::cout << _INFO_CONSOLE_TEXT << "WARNING:" << _LOG_CONSOLE_BOLD_TEXT 
-                      << " source_video_device_name '" << source_name << "' not found. Falling back to device path."
+            std::cout << _LOG_CONSOLE_BOLD_TEXT << "Using source_video_device_name:"
+                      << _INFO_CONSOLE_BOLD_TEXT << source_name << " -> " << source_video_device
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
         }
     }
@@ -39,18 +34,24 @@ bool CYOLOGeneric_Main::init()
     {
         if (!jsonConfig.contains("source_video_device"))
         {
-            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "FATAL ERROR: " << _INFO_CONSOLE_TEXT 
-                      << CConfigFile::getInstance().getFileName() 
-                      << " does not have field " << _ERROR_CONSOLE_TEXT_ << "[source_video_device]" 
-                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            exit(1);
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                      << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                      << CConfigFile::getInstance().getFileName()
+                      << " does not have field " << _ERROR_CONSOLE_TEXT_
+                      << "[source_video_device]" << _NORMAL_CONSOLE_TEXT_
+                      << std::endl;
+
+            return false;
         }
+        else {
+            source_video_device = jsonConfig["source_video_device"].get<std::string>();
 
-        source_video_device = jsonConfig["source_video_device"].get<std::string>();
+            std::cout << _LOG_CONSOLE_BOLD_TEXT
+                      << "Using source_video_device:" << _INFO_CONSOLE_BOLD_TEXT
+                      << source_video_device << _NORMAL_CONSOLE_TEXT_
+                      << std::endl;
+        }
     }
-
-    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using source_video_device:" << _INFO_CONSOLE_TEXT 
-              << source_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     // Resolve output video device by name if provided
     if (jsonConfig.contains("output_video_device_name") && jsonConfig["output_video_device_name"].is_string())
@@ -60,13 +61,8 @@ bool CYOLOGeneric_Main::init()
         if (output_index >= 0)
         {
             output_video_device = std::string("/dev/video") + std::to_string(output_index);
-            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using output_video_device_name:" << _INFO_CONSOLE_TEXT 
-                      << output_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        }
-        else
-        {
-            std::cout << _INFO_CONSOLE_TEXT << "WARNING:" << _LOG_CONSOLE_BOLD_TEXT 
-                      << " output_video_device_name '" << output_name << "' not found. Falling back to device path."
+            std::cout << _LOG_CONSOLE_BOLD_TEXT << "Using output_video_device_name:"
+                      << _INFO_CONSOLE_BOLD_TEXT << output_name << " -> " << output_video_device
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
         }
     }
@@ -75,16 +71,24 @@ bool CYOLOGeneric_Main::init()
     {
         if (!jsonConfig.contains("output_video_device"))
         {
-            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "FATAL ERROR:" << _INFO_CONSOLE_TEXT 
-                      << " No output_video_device specified in config.json" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            exit(1);
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                      << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                      << CConfigFile::getInstance().getFileName()
+                      << " does not have field " << _ERROR_CONSOLE_TEXT_
+                      << "[output_video_device]" << _NORMAL_CONSOLE_TEXT_
+                      << std::endl;
+
+            return false;
         }
+        else {
+            output_video_device = jsonConfig["output_video_device"].get<std::string>();
 
-        output_video_device = jsonConfig["output_video_device"].get<std::string>();
+            std::cout << _LOG_CONSOLE_BOLD_TEXT
+                      << "Using output_video_device:" << _INFO_CONSOLE_BOLD_TEXT
+                      << output_video_device << _NORMAL_CONSOLE_TEXT_
+                      << std::endl;
+        }
     }
-
-    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Using output_video_device:" << _INFO_CONSOLE_TEXT 
-              << output_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     if (!validateField(jsonConfig, "model_path", nlohmann::json::value_t::string))
     {

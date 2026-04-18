@@ -49,7 +49,6 @@ de::CLocalConfigFile& cLocalConfigFile = de::CLocalConfigFile::getInstance();
 
 void quit_handler(int sig);
 
-bool m_exit = false;
 
 static std::string hardware_serial;
 
@@ -239,7 +238,6 @@ void init(int argc, char* argv[])
 void uninit()
 {
     cYOLOGeneric_Main.uninit();
-    m_exit = true;
     // Don't call exit(0) here - let the main loop exit naturally
 }
 
