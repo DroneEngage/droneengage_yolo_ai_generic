@@ -179,26 +179,32 @@ void initDEModule(int argc, char* argv[])
     cModule.setHardware(hardware_serial, ENUM_HARDWARE_TYPE::HARDWARE_TYPE_CPU);
     cModule.setMessageOnReceive(&onReceive);
 
-    int udp_chunk_size = DEFAULT_UDP_DATABUS_PACKET_SIZE;
-    
-    if (validateField(jsonConfig, "s2s_udp_packet_size", Json_de::value_t::string)) 
+    // 0 = auto-detect: CModule::init() picks 8192 for localhost, 1472 for remote.
+    int udp_chunk_size = 0;
+
+    if (validateField(jsonConfig, "s2s_udp_packet_size", Json_de::value_t::string))
     {
         udp_chunk_size = std::stoi(jsonConfig["s2s_udp_packet_size"].get<std::string>());
     }
     else
     {
-        std::cout << _LOG_CONSOLE_BOLD_TEXT << "WARNING:" << _INFO_CONSOLE_TEXT << " MISSING FIELD " 
-                  << _ERROR_CONSOLE_BOLD_TEXT_ << "s2s_udp_packet_size " << _INFO_CONSOLE_TEXT 
-                  << "is missing in config file. default value " << _ERROR_CONSOLE_BOLD_TEXT_  
-                  << std::to_string(DEFAULT_UDP_DATABUS_PACKET_SIZE) << _INFO_CONSOLE_TEXT 
-                  << " is used." << _NORMAL_CONSOLE_TEXT_ << std::endl;    
+        std::cout << _LOG_CONSOLE_BOLD_TEXT << "WARNING:" << _INFO_CONSOLE_TEXT << " MISSING FIELD "
+                  << _ERROR_CONSOLE_BOLD_TEXT_ << "s2s_udp_packet_size " << _INFO_CONSOLE_TEXT
+                  << "is missing in config file. Auto-detect mode is used." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+
+    bool use_unix_socket = false;
+    if (validateField(jsonConfig, "use_unix_socket", Json_de::value_t::boolean))
+    {
+        use_unix_socket = jsonConfig["use_unix_socket"].get<bool>();
     }
 
     cModule.init(jsonConfig["s2s_udp_target_ip"].get<std::string>(),
             std::stoi(jsonConfig["s2s_udp_target_port"].get<std::string>().c_str()),
             jsonConfig["s2s_udp_listening_ip"].get<std::string>(),
             std::stoi(jsonConfig["s2s_udp_listening_port"].get<std::string>().c_str()),
-            udp_chunk_size);
+            udp_chunk_size,
+            use_unix_socket);
 }
 
 void init(int argc, char* argv[]) 
