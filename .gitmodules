@@ -1,3 +1,3 @@
 [submodule "de_common"]
 	path = de_common
-	url = git@github.com:DroneEngage/droneengage_common.git
+	url = git@github.com:HefnySco/de_common.git
