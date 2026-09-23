@@ -244,6 +244,7 @@ void init(int argc, char* argv[])
 void uninit()
 {
     cYOLOGeneric_Main.uninit();
+    cModule.uninit();
     // Don't call exit(0) here - let the main loop exit naturally
 }
 
