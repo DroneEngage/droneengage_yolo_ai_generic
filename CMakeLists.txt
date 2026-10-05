@@ -149,11 +149,15 @@ endif()
 # -------------------------------------------------
 file(GLOB ALL_SOURCES
     "src/*.cpp"
-    "src/helpers/*.cpp"
     "src/de_common/de_databus/*.cpp"
+    "src/de_common/helpers/*.cpp"
     "src/yolo_generic/*.cpp"
     "src/yolo_generic/yolo_detectors/*.cpp"
 )
+
+# src/helpers/* are stale copies of de_common helpers - the de_common
+# versions above win (newer: unix-socket fallback, monotonic clock)
+list(FILTER ALL_SOURCES EXCLUDE REGEX ".*src/helpers/.*\\.cpp$")
 
 # Exclude RKNN-specific files for regular ONNX build
 list(FILTER ALL_SOURCES EXCLUDE REGEX ".*main_rknn\\.cpp$")
@@ -227,8 +231,8 @@ endif()
 if(BUILD_RKNN_APP)
     set(RKNN_SOURCES
         "src/main_rknn.cpp"
-        "src/helpers/*.cpp"
         "src/de_common/de_databus/*.cpp"
+        "src/de_common/helpers/*.cpp"
         "src/yolo_generic/video.cpp"
         "src/yolo_generic_rknn/*.cpp"
     )
