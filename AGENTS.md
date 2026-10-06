@@ -1,10 +1,10 @@
-# AGENTS.md — drone_engage_yolo_ai_generic
+# AGENTS.md — droneengage_yolo_ai_generic
 
 DroneEngage generic YOLO AI tracker plugin (`de_yolo_ai_generic`).
 AI tracking/recognition provider for the DroneEngage system — receives
 AI control commands from DroneEngage, runs YOLO inference (ONNX Runtime
 on GPU/CPU, or RKNN on Rockchip NPU), and reports detections back.
-Portable counterpart to `drone_engage_yolo_ai` (which is Hailo-specific).
+Portable counterpart to `droneengage_yolo_ai` (which is Hailo-specific).
 See parent `../AGENTS.md` for the **virtual video device pipeline**
 contract and `de_common` vendoring.
 

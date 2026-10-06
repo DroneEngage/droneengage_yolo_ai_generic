@@ -25,7 +25,7 @@ This module provides real-time YOLO object detection capabilities using ONNX Run
 Use the provided installation script:
 
 ```bash
-cd /home/mhefny/TDisk/public_versions/drone_engage/drone_engage_yolo_ai_generic
+cd /home/mhefny/TDisk/public_versions/drone_engage/droneengage_yolo_ai_generic
 ./install_onnx_runtime.sh
 ```
 
@@ -43,7 +43,7 @@ Or install manually:
 ### Build the Module
 
 ```bash
-cd /home/mhefny/TDisk/public_versions/drone_engage/drone_engage_yolo_ai_generic
+cd /home/mhefny/TDisk/public_versions/drone_engage/droneengage_yolo_ai_generic
 mkdir build && cd build
 cmake ..
 make

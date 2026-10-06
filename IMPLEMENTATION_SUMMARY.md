@@ -58,7 +58,7 @@ I have successfully implemented ONNX Runtime support for the YOLO AI Generic mod
 ### 📁 **Files Created/Modified**
 
 ```
-drone_engage_yolo_ai_generic/
+droneengage_yolo_ai_generic/
 ├── CMakeLists.txt                    # ✅ Modified - ONNX integration
 ├── src/yolo_generic/
 │   ├── yolo_generic_detector.hpp     # ✅ Modified - ONNX members
