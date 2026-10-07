@@ -6,12 +6,12 @@
 echo "=== YOLO AI Generic Module Test ==="
 
 # Check if the binary was built
-BINARY_PATH="/home/mhefny/TDisk/public_versions/drone_engage/drone_engage_yolo_ai_generic/bin/de_yolo_generic.so"
+BINARY_PATH="/home/mhefny/TDisk/public_versions/drone_engage/droneengage_yolo_ai_generic/bin/de_yolo_generic.so"
 
 if [ ! -f "$BINARY_PATH" ]; then
     echo "❌ Binary not found at $BINARY_PATH"
     echo "Please build the module first:"
-    echo "  cd /home/mhefny/TDisk/public_versions/drone_engage/drone_engage_yolo_ai_generic"
+    echo "  cd /home/mhefny/TDisk/public_versions/drone_engage/droneengage_yolo_ai_generic"
     echo "  mkdir build && cd build"
     echo "  cmake .. && make"
     exit 1
