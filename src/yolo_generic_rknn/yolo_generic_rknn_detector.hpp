@@ -54,11 +54,14 @@ public:
     void loadAllowedClassIndices(const Json_de& json_array);
     void setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
                                        const int frame_to_skip_between_track_process);
+    void setCameraDraw(const bool de_camera_draw);
 
 private:
     void processFrame(cv::Mat& frame);
     void drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections);
     void sendDetectionsCallback(const std::vector<Json_de>& detections);
+    Json_de buildOverlayDetections(const std::vector<Json_de>& detections) const;
+    void clearCameraOverlayShapes();
     std::vector<int> nmsBoxes(const std::vector<cv::Rect>& boxes,
                               const std::vector<float>& scores,
                               float nms_threshold) const;
@@ -92,6 +95,8 @@ private:
     int m_frame_to_skip_between_track_process = 1;
     int m_track_process_counter = 0;
     int m_message_counter = 0;
+    bool m_de_camera_draw = false;
+    bool m_overlay_shapes_drawn = false;
 
     float m_confidence_threshold = 0.5f;
     float m_nms_threshold = 0.4f;

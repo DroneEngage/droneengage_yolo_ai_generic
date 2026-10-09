@@ -128,6 +128,7 @@ bool CYOLOGeneric_Main::init()
 
     int frames_to_skip_between_messages = 15;
     int frame_to_skip_between_track_process = 5;
+    bool de_camera_draw = false;
 
     if (jsonConfig.contains("advanced_tracking"))
     {
@@ -142,26 +143,38 @@ bool CYOLOGeneric_Main::init()
         {
             frame_to_skip_between_track_process = advanced_tracking["frame_to_skip_between_track_process"].get<int>();
         }
+
+        if (advanced_tracking.contains("de_camera_draw"))
+        {
+            de_camera_draw = advanced_tracking["de_camera_draw"].get<bool>();
+        }
     }
+
+    std::cout << _LOG_CONSOLE_BOLD_TEXT
+              << "Using de_camera_draw:" << _INFO_CONSOLE_BOLD_TEXT
+              << de_camera_draw << _NORMAL_CONSOLE_TEXT_
+              << std::endl;
 
     // Initialize the appropriate detector using the factory
     if (!factory.initializeDetector(source_video_device, model_path, output_video_device, m_class_names, this))
     {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize YOLO detector" 
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize YOLO detector"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return false;
     }
 
     // Get the appropriate detector instance based on model type
     m_current_model_type = factory.detectModelType(model_path);
-    
+
     // Store the model type and use the appropriate detector
     if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
         de::yolo_generic::CYOLOGenericDetector26::getInstance().setAdvancedTrackingParameters(
             frames_to_skip_between_messages, frame_to_skip_between_track_process);
+        de::yolo_generic::CYOLOGenericDetector26::getInstance().setCameraDraw(de_camera_draw);
     } else {
         de::yolo_generic::CYOLOGenericDetector::getInstance().setAdvancedTrackingParameters(
             frames_to_skip_between_messages, frame_to_skip_between_track_process);
+        de::yolo_generic::CYOLOGenericDetector::getInstance().setCameraDraw(de_camera_draw);
     }
 
     m_exit_thread = false;
@@ -233,9 +246,34 @@ void CYOLOGeneric_Main::onTrackStatusChanged(const int& status)
     );
 
     #ifdef DDEBUG
-    std::cout << _INFO_CONSOLE_BOLD_TEXT << "onTrackStatusChanged:" << _LOG_CONSOLE_BOLD_TEXT 
+    std::cout << _INFO_CONSOLE_BOLD_TEXT << "onTrackStatusChanged:" << _LOG_CONSOLE_BOLD_TEXT
               << std::to_string(status) << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
+}
+
+/**
+ * Called by the detector when de_camera_draw is enabled and the detection
+ * set is updated. overlay_detections is an array of {x,y,w,h normalized
+ * [0..1], label, best} forwarded to de_camera's overlay.
+ */
+void CYOLOGeneric_Main::onCameraOverlayDetections(const Json_de overlay_detections)
+{
+    m_trackerFacade.sendCameraOverlayDetections(
+        std::string(""),
+        overlay_detections
+    );
+}
+
+/**
+ * Called by the detector when the detection overlay shapes should be
+ * removed from de_camera (detections lost, paused, stopped, or draw mode
+ * disabled).
+ */
+void CYOLOGeneric_Main::onCameraOverlayRemove()
+{
+    m_trackerFacade.sendCameraOverlayRemove(
+        std::string("")
+    );
 }
 
 void CYOLOGeneric_Main::startTrackingObjects(const Json_de& allowed_class_indices)

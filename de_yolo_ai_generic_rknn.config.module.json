@@ -15,7 +15,10 @@
     // Advanced Parameters:
     "advanced_tracking": {
         "frames_to_skip_between_messages": 5, //optional default: 15
-        "frame_to_skip_between_track_process": 1 //optional default: 5
+        "frame_to_skip_between_track_process": 1, //optional default: 5
+        // when true the detection boxes are sent to de_camera to draw them
+        // using its internal overlay library instead of drawing them locally
+        "de_camera_draw": true //optional default: false
     },
 
     // Specific Module Parameters

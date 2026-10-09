@@ -43,6 +43,7 @@ public:
     void loadAllowedClassIndices(const Json_de& json_array);
     void setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
                                        const int frame_to_skip_between_track_process);
+    void setCameraDraw(const bool de_camera_draw);
 
 protected:
     // Protected constructor for derived classes
@@ -58,6 +59,8 @@ protected:
     void processFrame(cv::Mat& frame);
     void drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections);
     void sendDetectionsCallback(const std::vector<Json_de>& detections);
+    Json_de buildOverlayDetections(const std::vector<Json_de>& detections) const;
+    void clearCameraOverlayShapes();
     void updateDetectionCandidates(const std::vector<Json_de>& detections);
     Json_de getBestStableCandidate() const;
     void initializeHeatMap(int frame_width, int frame_height);
@@ -96,6 +99,8 @@ protected:
     int m_frame_to_skip_between_track_process = 5;
     int m_track_process_counter = 0;
     int m_message_counter = 0;
+    bool m_de_camera_draw = false;
+    bool m_overlay_shapes_drawn = false;
 
     CStabilityDetector m_stability_detector;
     

@@ -233,7 +233,8 @@ void CYOLOGenericDetectorBase::pause()
     m_is_detection_active = false;
     m_track_process_counter = 0;
     m_message_counter = 0;
-    
+    clearCameraOverlayShapes();
+
     if (m_callback != nullptr)
     {
         m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DISABLED);
@@ -244,6 +245,78 @@ void CYOLOGenericDetectorBase::stop()
 {
     m_is_detection_active = false;
     m_exit_thread = true;
+    clearCameraOverlayShapes();
+}
+
+void CYOLOGenericDetectorBase::setCameraDraw(const bool de_camera_draw)
+{
+    if (!de_camera_draw)
+    {
+        clearCameraOverlayShapes();
+    }
+    m_de_camera_draw = de_camera_draw;
+}
+
+void CYOLOGenericDetectorBase::clearCameraOverlayShapes()
+{
+    if (m_overlay_shapes_drawn && m_callback != nullptr)
+    {
+        m_callback->onCameraOverlayRemove();
+    }
+    m_overlay_shapes_drawn = false;
+}
+
+/**
+ * Maps raw detections to the overlay payload consumed by the facade:
+ * {x,y,w,h normalized [0..1], label, best}. The best entry is the highest
+ * confidence detection, matching drawDetections().
+ */
+Json_de CYOLOGenericDetectorBase::buildOverlayDetections(const std::vector<Json_de>& detections) const
+{
+    Json_de overlay_detections = Json_de::array();
+
+    const Json_de* best_detection = nullptr;
+    float best_confidence = -1.0f;
+    for (const auto& detection : detections)
+    {
+        if (detection.contains("confidence"))
+        {
+            const float conf = detection["confidence"].get<float>();
+            if (conf > best_confidence)
+            {
+                best_confidence = conf;
+                best_detection = &detection;
+            }
+        }
+    }
+
+    for (const auto& detection : detections)
+    {
+        if (!(detection.contains("x") && detection.contains("y") &&
+              detection.contains("w") && detection.contains("h")))
+        {
+            continue;
+        }
+
+        Json_de overlay_detection = {
+            {"x", detection["x"]},
+            {"y", detection["y"]},
+            {"w", detection["w"]},
+            {"h", detection["h"]},
+            {"best", (best_detection != nullptr && &detection == best_detection)}
+        };
+
+        if (detection.contains("class_name") && detection.contains("confidence"))
+        {
+            const std::string label = detection["class_name"].get<std::string>();
+            const float confidence = detection["confidence"].get<float>();
+            overlay_detection["label"] = label + " " + std::to_string(confidence).substr(0, 4);
+        }
+
+        overlay_detections.push_back(overlay_detection);
+    }
+
+    return overlay_detections;
 }
 
 void CYOLOGenericDetectorBase::loadAllowedClassIndices(const Json_de& json_array)
@@ -377,7 +450,10 @@ void CYOLOGenericDetectorBase::processFrame(cv::Mat& frame)
             
             // Send detections via callback and draw on frame
             sendDetectionsCallback(detections);
-            drawDetections(frame, detections);
+            if (!m_de_camera_draw)
+            {
+                drawDetections(frame, detections);
+            }
         }
         else
 #endif
@@ -496,6 +572,24 @@ void CYOLOGenericDetectorBase::sendDetectionsCallback(const std::vector<Json_de>
             if (!best_stable.empty())
             {
                 m_callback->onBestObject(best_stable);
+            }
+
+            if (m_de_camera_draw)
+            {
+                // Detection boxes are drawn by de_camera's overlay library on
+                // the streamed frame instead of painting them on the output
+                // frame. Sent on the messaging cadence; every update is a
+                // full SET_SHAPE batch so de_camera recovers the shapes after
+                // a restart or a CLEAR.
+                if (object_found)
+                {
+                    m_callback->onCameraOverlayDetections(buildOverlayDetections(detections));
+                    m_overlay_shapes_drawn = true;
+                }
+                else
+                {
+                    clearCameraOverlayShapes();
+                }
             }
         }
     }

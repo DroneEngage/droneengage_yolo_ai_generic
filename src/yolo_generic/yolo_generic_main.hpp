@@ -57,6 +57,8 @@ public:
     void onTrack(const Json_de targets) override;
     void onBestObject(const Json_de targets) override;
     void onTrackStatusChanged(const int& status) override;
+    void onCameraOverlayDetections(const Json_de overlay_detections) override;
+    void onCameraOverlayRemove() override;
 
 public:
     inline const std::vector<std::string> getTrackingObjectsList()
