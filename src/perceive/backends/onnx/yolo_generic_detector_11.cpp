@@ -76,8 +76,8 @@ std::vector<Json_de> CYOLOGenericDetector::postprocessOutput(OrtValue** outputs,
             cv::minMaxLoc(classes_scores, nullptr, &score, nullptr, &class_id_point);
 
             if (score < m_confidence_threshold) continue;
-            const int best_class = class_id_point.x;
-            if (!m_allowed_class_indices.empty() && (m_allowed_class_indices.count(best_class) == 0)) continue;
+            const int class_idx = class_id_point.x;
+            if (!m_allowed_class_indices.empty() && (m_allowed_class_indices.count(class_idx) == 0)) continue;
 
             const float cx = output_transposed.at<float>(i, 0);
             const float cy = output_transposed.at<float>(i, 1);
@@ -97,7 +97,7 @@ std::vector<Json_de> CYOLOGenericDetector::postprocessOutput(OrtValue** outputs,
 
             boxes.push_back(cv::Rect(x, y, width, height));
             scores.push_back(static_cast<float>(score));
-            class_ids.push_back(best_class);
+            class_ids.push_back(class_idx);
         }
         
         // Apply Non-Maximum Suppression

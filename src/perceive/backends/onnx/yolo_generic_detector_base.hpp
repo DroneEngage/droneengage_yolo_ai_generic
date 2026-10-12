@@ -11,10 +11,9 @@
 #include <onnxruntime_c_api.h>
 #endif
 
-#include "../yolo_generic_callback.hpp"
-#include "../stability_detector.hpp"
-#include "../../helpers/json_nlohmann.hpp"
-#include <map>
+#include <cstdint>
+#include "../../perceive_backend.hpp"
+#include "../../../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;
 
@@ -23,27 +22,29 @@ namespace de
 namespace yolo_generic
 {
 
-class CYOLOGenericDetectorBase
+class CYOLOGenericDetectorBase : public de::perceive::IPerceiveBackend
 {
 public:
     virtual ~CYOLOGenericDetectorBase() = default;
 
-    // Common public interface
-    bool init(const std::string& cam_path, const std::string& onnx_model_path, 
-              const std::string& virtual_device_path, std::vector<std::string>& classNames, 
-              CCallBack_YOLOGeneric* callback);
-    bool uninit();
-    
-    int run();
-    
-    void detect();
-    void pause();
-    void stop();
-    
-    void loadAllowedClassIndices(const Json_de& json_array);
-    void setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
-                                       const int frame_to_skip_between_track_process);
-    void setCameraDraw(const bool de_camera_draw);
+    // de::perceive::IPerceiveBackend
+    std::string name() const override { return "onnx"; }
+    bool init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink) override;
+    bool uninit() override;
+    int run() override;
+    void stop() override;
+    void detect() override;
+    void pause() override;
+    void loadAllowedClassIndices(const Json_de& json_array) override;
+
+    // Model + sink only (no video devices). init() = initModel() + opening
+    // the capture/output devices; tests and offline use stop here.
+    bool initModel(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink);
+
+    // Run one image through the model and publish exactly one observation
+    // frame to the sink (empty when nothing was detected), the same path a
+    // captured frame takes. cam_id comes from the BackendConfig.
+    bool processImage(const cv::Mat& image);
 
 protected:
     // Protected constructor for derived classes
@@ -56,18 +57,15 @@ protected:
     virtual std::string getModelName() const = 0;
 
     // Common protected methods
-    void processFrame(cv::Mat& frame);
+    void processFrame(cv::Mat& frame, uint64_t tm_capture);
     void drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections);
-    void sendDetectionsCallback(const std::vector<Json_de>& detections);
+    void publishObservations(const std::vector<Json_de>& detections, int frame_width, int frame_height, uint64_t tm_capture);
+    void publishOverlay(const std::vector<Json_de>& detections);
     Json_de buildOverlayDetections(const std::vector<Json_de>& detections) const;
     void clearCameraOverlayShapes();
-    void updateDetectionCandidates(const std::vector<Json_de>& detections);
-    Json_de getBestStableCandidate() const;
-    void initializeHeatMap(int frame_width, int frame_height);
-    void updateHeatMap(const std::vector<Json_de>& detections);
-    float calculatePositionScore(const cv::Rect& bbox) const;
 
 #ifdef ONNX_RUNTIME_AVAILABLE
+    bool infer(const cv::Mat& frame, std::vector<Json_de>& detections);
     bool initONNXRuntime();
     void cleanupONNXRuntime();
     cv::Mat preprocessFrame(const cv::Mat& frame);
@@ -80,61 +78,27 @@ protected:
     bool m_is_detection_active = false;
     bool m_object_found = false;
 
+    de::perceive::BackendConfig m_config;
+    de::perceive::IObservationSink* m_sink = nullptr;
+
     std::string m_source_video_device;
     std::string m_output_video_device;
     std::string m_onnx_model_path;
     std::vector<std::string> m_class_names;
-    Json_de m_prev_best_object_json;
-    
+
     std::set<size_t> m_allowed_class_indices;
-    
-    CCallBack_YOLOGeneric* m_callback = nullptr;
-    
+
     cv::VideoCapture m_video_capture;
     cv::VideoWriter m_video_writer;
     int m_video_fd = -1;
     bool m_virtual_device_opened = false;
 
-    int m_frames_to_skip_between_messages = 15;
-    int m_frame_to_skip_between_track_process = 5;
+    int m_frame_stride = 5;
+    int m_overlay_frames_between_updates = 5;
     int m_track_process_counter = 0;
-    int m_message_counter = 0;
+    int m_overlay_counter = 0;
     bool m_de_camera_draw = false;
     bool m_overlay_shapes_drawn = false;
-
-    CStabilityDetector m_stability_detector;
-    
-    struct DetectionCandidate {
-        std::string class_name;
-        int class_id;
-        float sum_confidence;
-        int consecutive_frames;
-        cv::Rect last_bbox;
-        int frames_since_last_seen;
-        float stability_score;
-    };
-    
-    std::map<int, DetectionCandidate> m_detection_candidates;
-    int m_stability_window = 5;
-    float m_position_tolerance = 50.0f;
-    int m_max_frames_without_detection = 30;
-    
-    // Frame dimensions for coordinate normalization
-    int m_frame_width = 640;
-    int m_frame_height = 480;
-
-    struct HeatMapCell {
-        float heat_value = 0.0f;
-        int frame_count = 0;
-        cv::Point2f last_position;
-    };
-
-    cv::Mat m_heat_map;
-    std::vector<std::vector<HeatMapCell>> m_heat_grid;
-    int m_heat_grid_size = 20;  // 20x20 grid
-    float m_center_preference_weight = 0.3f;  // Weight for center preference
-    float m_heat_decay_rate = 0.95f;  // Heat decay per frame
-    cv::Rect m_center_region;  // Define center region
 
 #ifdef ONNX_RUNTIME_AVAILABLE
     // ONNX Runtime components

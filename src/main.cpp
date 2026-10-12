@@ -9,16 +9,16 @@
 #include "version.hpp"
 #include "defines.hpp"
 
-std::string configName = "de_yolo_ai_generic.config.module.json";
-std::string localConfigName = "de_yolo_ai_generic.config.local";
+std::string configName = "de_perceive.config.module.json";
+std::string localConfigName = "de_perceive.config.local";
 
 #include "./de_common/de_databus/messages.hpp"
 #include "./de_common/de_databus/configFile.hpp"
 #include "./de_common/de_databus/localConfigFile.hpp"
 #include "./de_common/de_databus/udpClient.hpp"
 #include "./de_common/de_databus/de_module.hpp"
-#include "yolo_generic/yolo_generic_main.hpp"
-#include "yolo_generic/yolo_generic_parser.hpp"
+#include "perceive/perceive_main.hpp"
+#include "perceive/perceive_parser.hpp"
 
 #include "./helpers/json_nlohmann.hpp"
 
@@ -41,8 +41,8 @@ std::string GroupID;
 std::string ModuleKey;
 int AndruavServerConnectionStatus = SOCKET_STATUS_FREASH;
 
-de::yolo_generic::CYOLOGeneric_Main& cYOLOGeneric_Main = de::yolo_generic::CYOLOGeneric_Main::getInstance();
-de::yolo_generic::CYOLOGeneric_Parser cYOLOGeneric_Parser = de::yolo_generic::CYOLOGeneric_Parser();
+de::perceive::CPerceive_Main& cPerceive_Main = de::perceive::CPerceive_Main::getInstance();
+de::perceive::CPerceive_Parser cPerceive_Parser = de::perceive::CPerceive_Parser();
 
 de::CConfigFile& cConfigFile = de::CConfigFile::getInstance();
 de::CLocalConfigFile& cLocalConfigFile = de::CLocalConfigFile::getInstance();
@@ -59,7 +59,7 @@ void _versionOnly(void)
 
 void _version(void)
 {
-    std::cout << std::endl << _SUCCESS_CONSOLE_BOLD_TEXT_ "Drone-Engage YOLO AI Generic Module " 
+    std::cout << std::endl << _SUCCESS_CONSOLE_BOLD_TEXT_ "Drone-Engage Perceive Module " 
               << _INFO_CONSOLE_TEXT << "version " << version_string << _NORMAL_CONSOLE_TEXT_ << std::endl;
 }
 
@@ -109,7 +109,7 @@ void onReceive(const char* message, int len, Json_de jMsg)
         }
     }
     
-    cYOLOGeneric_Parser.parseMessage(jMsg, message, len);
+    cPerceive_Parser.parseMessage(jMsg, message, len);
 }
 
 void initSerial()
@@ -236,14 +236,14 @@ void init(int argc, char* argv[])
         cLocalConfigFile.apply();
     }
 
-    cYOLOGeneric_Main.init();
+    cPerceive_Main.init();
 
     initDEModule(argc, argv);
 }
 
 void uninit()
 {
-    cYOLOGeneric_Main.uninit();
+    cPerceive_Main.uninit();
     cModule.uninit();
     // Don't call exit(0) here - let the main loop exit naturally
 }

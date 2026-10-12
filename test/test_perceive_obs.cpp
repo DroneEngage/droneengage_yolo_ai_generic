@@ -1,0 +1,237 @@
+/**
+ * @file test_perceive_obs.cpp
+ * @brief integration test: the ONNX backend publishes one observation
+ *        frame per processed image carrying EVERY detection.
+ *
+ * Uses models/yolo11n.onnx and test/data/test-image-640x640.jpg. Built with
+ * BUILD_TESTS=ON; run with `make run_perceive_tests` in the build dir or
+ * ./test/test_perceive_obs [model.onnx] [image.jpg].
+ */
+
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <opencv2/opencv.hpp>
+
+#include "../src/de_common/de_databus/messages.hpp"
+#include "../src/perceive/perceive_backend.hpp"
+#include "../src/perceive/backends/onnx/yolo_generic_detector_11.hpp"
+#include "../src/perceive/backends/onnx/onnx_backend_factory.hpp"
+
+#ifndef PERCEIVE_SOURCE_DIR
+#define PERCEIVE_SOURCE_DIR "."
+#endif
+
+#define ASSERT_TRUE(condition) \
+    do { \
+        if (!(condition)) { \
+            std::cerr << "ASSERTION FAILED: " << #condition << " at line " << __LINE__ << std::endl; \
+            return false; \
+        } \
+    } while(0)
+
+#define ASSERT_EQ(val1, val2) ASSERT_TRUE((val1) == (val2))
+
+static const std::vector<std::string> COCO = {
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush"
+};
+
+class CollectingSink : public de::perceive::IObservationSink
+{
+public:
+    std::vector<de::ai::ObservationFrame> frames;
+    std::vector<int> statuses;
+
+    void onObservations(const de::ai::ObservationFrame& frame) override { frames.push_back(frame); }
+    void onDetectionStatus(const int& status) override { statuses.push_back(status); }
+    void onOverlayDetections(const Json_de) override {}
+    void onOverlayRemove() override {}
+};
+
+// release the ONNX session (and CUDA) while the process is still alive: the
+// backend is a process-wide singleton and CUDA cannot be freed from a static
+// destructor after the driver shut down
+struct BackendGuard
+{
+    ~BackendGuard() { de::yolo_generic::CYOLOGenericDetector::getInstance().uninit(); }
+};
+
+static std::string g_model;
+static cv::Mat g_image;
+
+static de::perceive::BackendConfig makeConfig()
+{
+    de::perceive::BackendConfig c;
+    c.cam_id = "DE-TEST-CAM";
+    c.model_path = g_model;
+    c.class_names = COCO;
+    return c;
+}
+
+// a frame must survive the same strict path a consumer uses
+static bool wireValid(const de::ai::ObservationFrame& f)
+{
+    Json_de wire;
+    std::string err;
+    if (!de::ai::obsBuild(f, wire, err)) { std::cerr << "obsBuild: " << err << std::endl; return false; }
+
+    de::ai::ObservationFrame back;
+    if (!de::ai::obsParse(wire, back, err)) { std::cerr << "obsParse: " << err << std::endl; return false; }
+
+    return back.obs.size() == f.obs.size();
+}
+
+bool test_all_detections_published()
+{
+    std::cout << "Testing: one frame carrying every detection..." << std::endl;
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::yolo_generic::CYOLOGenericDetector::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &sink));
+
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 1);
+
+    const de::ai::ObservationFrame& f = sink.frames[0];
+    ASSERT_EQ(f.cam_id, std::string("DE-TEST-CAM"));
+    ASSERT_TRUE(f.tm_capture > 0);
+    ASSERT_TRUE(wireValid(f));
+
+    // more than one box on this image: nothing is reduced to a single best box
+    ASSERT_TRUE(f.obs.size() >= 2);
+
+    bool has_person = false;
+    for (const auto& o : f.obs)
+    {
+        ASSERT_TRUE(!o.cls.empty() && o.cls != "unknown");
+        ASSERT_TRUE(o.has_cls_id);
+        ASSERT_EQ(o.cls, COCO[o.cls_id]);
+        ASSERT_TRUE(o.conf >= 0.0 && o.conf <= 1.0);
+        ASSERT_TRUE(o.x >= 0.0 && o.y >= 0.0 && o.w > 0.0 && o.h > 0.0);
+        ASSERT_TRUE(o.x + o.w <= 1.0 + 1e-6 && o.y + o.h <= 1.0 + 1e-6);
+        ASSERT_TRUE(!o.has_trk);   // track ids belong to the track layer
+        if (o.cls == "person") has_person = true;
+    }
+    ASSERT_TRUE(has_person);
+
+    std::cout << "passed (" << f.obs.size() << " observations)" << std::endl;
+    return true;
+}
+
+bool test_one_frame_per_image_and_empty_frames()
+{
+    std::cout << "Testing: one frame per processed image, empty frames published..." << std::endl;
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::yolo_generic::CYOLOGenericDetector::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &sink));
+    backend.loadAllowedClassIndices(Json_de::array());
+
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 2);
+    ASSERT_EQ(sink.frames[0].obs.size(), sink.frames[1].obs.size());
+    ASSERT_TRUE(sink.frames[1].tm_capture >= sink.frames[0].tm_capture);
+
+    cv::Mat black = cv::Mat::zeros(480, 640, CV_8UC3);
+    ASSERT_TRUE(backend.processImage(black));
+    ASSERT_EQ(sink.frames.size(), (size_t) 3);
+    ASSERT_EQ(sink.frames[2].obs.size(), (size_t) 0);
+    ASSERT_TRUE(wireValid(sink.frames[2]));
+
+    // status only changes on transitions: DETECTED once, then LOST once
+    ASSERT_EQ(sink.statuses.size(), (size_t) 2);
+    ASSERT_EQ(sink.statuses[0], (int) TrackingTarget_STATUS_AI_Recognition_DETECTED);
+    ASSERT_EQ(sink.statuses[1], (int) TrackingTarget_STATUS_AI_Recognition_LOST);
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_class_selection()
+{
+    std::cout << "Testing: class selection (1076 SEARCH) filters observations..." << std::endl;
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::yolo_generic::CYOLOGenericDetector::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &sink));
+
+    backend.loadAllowedClassIndices(Json_de::parse("[0]"));
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 1);
+    ASSERT_TRUE(!sink.frames[0].obs.empty());
+    for (const auto& o : sink.frames[0].obs)
+    {
+        ASSERT_EQ(o.cls, std::string("person"));
+    }
+
+    // a class the image does not contain: a frame is still published, empty
+    backend.loadAllowedClassIndices(Json_de::parse("[78]"));   // hair drier
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 2);
+    ASSERT_EQ(sink.frames[1].obs.size(), (size_t) 0);
+
+    backend.loadAllowedClassIndices(Json_de::array());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_factory_and_interface()
+{
+    std::cout << "Testing: factory returns the onnx backend behind the interface..." << std::endl;
+
+    de::perceive::IPerceiveBackend* b = de::perceive::onnx::createOnnxBackend("yolo11n.onnx");
+    ASSERT_TRUE(b != nullptr);
+    ASSERT_EQ(b->name(), std::string("onnx"));
+
+    ASSERT_TRUE(de::perceive::onnx::createOnnxBackend("yolo26n.onnx") != b);
+    ASSERT_TRUE(de::perceive::onnx::detectModelType("x/yolo26n.onnx") == de::perceive::onnx::YOLOModelType::YOLO26);
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+int main(int argc, char** argv)
+{
+    g_model = (argc > 1) ? argv[1] : std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo11n.onnx";
+    const std::string image_path = (argc > 2) ? argv[2] : std::string(PERCEIVE_SOURCE_DIR) + "/test/data/test-image-640x640.jpg";
+
+    g_image = cv::imread(image_path);
+    if (g_image.empty())
+    {
+        std::cerr << "cannot read test image " << image_path << std::endl;
+        return 2;
+    }
+
+    bool ok = true;
+
+    ok &= test_factory_and_interface();
+    ok &= test_all_detections_published();
+    ok &= test_one_frame_per_image_and_empty_frames();
+    ok &= test_class_selection();
+
+    if (ok)
+    {
+        std::cout << std::endl << "ALL TESTS PASSED" << std::endl;
+        return 0;
+    }
+
+    std::cout << std::endl << "TESTS FAILED" << std::endl;
+    return 1;
+}

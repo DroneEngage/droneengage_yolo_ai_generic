@@ -70,6 +70,7 @@ if [ $? -eq 0 ]; then
         echo "📋 Test binaries available in ../test/:"
         echo "  - test_cuda (CUDA provider test)"
         echo "  - check_version (ONNX Runtime version check)"
+        echo "  - test_perceive_obs (observation contract; needs models/yolo11n.onnx)"
         echo ""
         echo "Run tests:"
         echo "  cd ../test && ./test_cuda"
@@ -77,7 +78,7 @@ if [ $? -eq 0 ]; then
     fi
     
     echo ""
-    echo "📦 Main binary available in ../bin/de_yolo_generic"
+    echo "📦 Main binary available in ../bin/de_perceive"
 else
     echo "❌ Build failed!"
     exit 1

@@ -151,8 +151,8 @@ file(GLOB ALL_SOURCES
     "src/*.cpp"
     "src/de_common/de_databus/*.cpp"
     "src/de_common/helpers/*.cpp"
-    "src/yolo_generic/*.cpp"
-    "src/yolo_generic/yolo_detectors/*.cpp"
+    "src/perceive/*.cpp"
+    "src/perceive/backends/onnx/*.cpp"
 )
 
 # src/helpers/* are stale copies of de_common helpers - the de_common
@@ -171,9 +171,9 @@ set(SOURCES ${ALL_SOURCES})
 # Generic ONNX executable (only when not building RKNN app)
 # ──────────────────────────────────────────────────────────────
 if(NOT BUILD_RKNN_APP)
-add_executable(de_yolo_generic ${SOURCES})
+add_executable(de_perceive ${SOURCES})
 
-target_include_directories(de_yolo_generic
+target_include_directories(de_perceive
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${OpenCV_INCLUDE_DIRS}
@@ -181,7 +181,7 @@ target_include_directories(de_yolo_generic
 )
 
 # Link them (very important – providers_cuda must be explicit)
-target_link_libraries(de_yolo_generic PRIVATE
+target_link_libraries(de_perceive PRIVATE
     ${ONNXRUNTIME_LIBRARY}
     ${ONNXRUNTIME_PROVIDERS_CUDA}
     ${OpenCV_LIBS}
@@ -189,7 +189,7 @@ target_link_libraries(de_yolo_generic PRIVATE
 )
 
 # Critical for runtime library finding
-set_target_properties(de_yolo_generic PROPERTIES
+set_target_properties(de_perceive PROPERTIES
     BUILD_RPATH   "${ONNXRUNTIME_ROOT}/lib"
     INSTALL_RPATH "${ONNXRUNTIME_ROOT}/lib"
 )
@@ -197,7 +197,7 @@ set_target_properties(de_yolo_generic PROPERTIES
 # ──────────────────────────────────────────────────────────────
 # Compile & optimization flags
 # ──────────────────────────────────────────────────────────────
-target_compile_definitions(de_yolo_generic
+target_compile_definitions(de_perceive
     PRIVATE
         $<$<BOOL:${DDEBUG}>:DDEBUG>
         $<$<CONFIG:DEBUG>:DEBUG>
@@ -205,7 +205,7 @@ target_compile_definitions(de_yolo_generic
         __APP__VERSION__=\"${__APP__VERSION__}\"
 )
 
-target_compile_options(de_yolo_generic
+target_compile_options(de_perceive
     PRIVATE
         -Wall -Wextra
         -Wno-unused-parameter
@@ -214,18 +214,18 @@ target_compile_options(de_yolo_generic
 )
 
 # Output directory = bin/
-set_target_properties(de_yolo_generic PROPERTIES
+set_target_properties(de_perceive PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin"
 )
 
 # Copy config
 configure_file(
-    de_yolo_ai_generic.config.module.json
-    "${PROJECT_SOURCE_DIR}/bin/de_yolo_ai_generic.config.module.json"
+    de_perceive.config.module.json
+    "${PROJECT_SOURCE_DIR}/bin/de_perceive.config.module.json"
     COPYONLY
 )
 else()
-    message(STATUS "Skipping de_yolo_generic target for RKNN build")
+    message(STATUS "Skipping de_perceive target for RKNN build")
 endif()
 
 if(BUILD_RKNN_APP)
@@ -233,7 +233,7 @@ if(BUILD_RKNN_APP)
         "src/main_rknn.cpp"
         "src/de_common/de_databus/*.cpp"
         "src/de_common/helpers/*.cpp"
-        "src/yolo_generic/video.cpp"
+        "src/perceive/video.cpp"
         "src/yolo_generic_rknn/*.cpp"
     )
 
@@ -329,6 +329,36 @@ if(BUILD_TESTS)
         BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
     )
     
+    # Observation-contract integration test: ONNX backend + yolo11n.onnx
+    add_executable(test_perceive_obs
+        test/test_perceive_obs.cpp
+        src/perceive/backends/onnx/yolo_generic_detector_base.cpp
+        src/perceive/backends/onnx/yolo_generic_detector_11.cpp
+        src/perceive/backends/onnx/yolo_generic_detector_26.cpp
+        src/perceive/backends/onnx/onnx_backend_factory.cpp
+        src/de_common/helpers/helpers.cpp
+    )
+    target_include_directories(test_perceive_obs PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${OpenCV_INCLUDE_DIRS}
+        ${ONNXRUNTIME_INCLUDE_DIR}
+    )
+    target_compile_definitions(test_perceive_obs PRIVATE
+        PERCEIVE_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+    target_link_libraries(test_perceive_obs PRIVATE
+        ${ONNXRUNTIME_LIBRARY}
+        ${ONNXRUNTIME_PROVIDERS_CUDA}
+        ${OpenCV_LIBS}
+        Threads::Threads
+    )
+    set_target_properties(test_perceive_obs PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+        BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
+    )
+    add_custom_target(run_perceive_tests COMMAND test_perceive_obs DEPENDS test_perceive_obs)
+
     message(STATUS "Test binaries will be built in test/ directory")
 endif()
 

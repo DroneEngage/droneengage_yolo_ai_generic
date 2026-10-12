@@ -12,10 +12,20 @@
     // Auto-enable detection on startup
     "auto_enable_detection": true,
 
+    // Perceiver backend: "onnx" (ONNX Runtime). Required.
+    "backend": "onnx",
+
+    // Camera the frames come from; stamped on every observation message and
+    // used by the geo projector to pick the camera mount.
+    // optional, default: source_video_device_name, else source_video_device
+    //"cam_id": "DE-TRK",
+
     // Advanced Parameters:
     "advanced_tracking": {
-        "frames_to_skip_between_messages": 5, //optional default: 15
+        // run inference on every Nth captured frame; one observation message is sent per processed frame
         "frame_to_skip_between_track_process": 1, //optional default: 5
+        // de_camera overlay refresh: every Nth processed frame
+        "overlay_frames_between_updates": 5, //optional default: 5
         // when true the detection boxes are sent to de_camera to draw them
         // using its internal overlay library instead of drawing them locally
         "de_camera_draw": true //optional default: false

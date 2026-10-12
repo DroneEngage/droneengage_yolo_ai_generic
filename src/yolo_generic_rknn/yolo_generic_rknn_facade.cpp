@@ -9,32 +9,16 @@ using namespace de::yolo_generic_rknn;
 
 void CYOLOGenericRKNN_Facade::sendTrackingTargetsLocation(const std::string& target_party_id, const Json_de targets_location) const
 {
-    if (targets_location.empty())
-    {
-        return;
-    }
-
-    Json_de message =
-    {
-        {"t", targets_location}
-    };
-
-    m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_AI_Recognition_TargetLocation, true);
+    // 1078 was removed with the observation contract; the RKNN backend moves
+    // to de_perceive in TASK-06 (CA-0007) and sends observations from there.
+    (void)target_party_id;
+    (void)targets_location;
 }
 
 void CYOLOGenericRKNN_Facade::sendTrackingBestTargetsLocation(const std::string& target_party_id, const Json_de targets_location) const
 {
-    if (targets_location.empty())
-    {
-        return;
-    }
-
-    Json_de message =
-    {
-        {"b", targets_location}
-    };
-
-    m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_AI_Recognition_TargetLocation, true);
+    (void)target_party_id;
+    (void)targets_location;
 }
 
 void CYOLOGenericRKNN_Facade::sendTrackingClassesList(const std::string& target_party_id)

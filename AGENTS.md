@@ -16,7 +16,7 @@ contract and `de_common` vendoring.
     ./build_rknn.sh            # Build the RKNN (Rockchip NPU) app target
     ./build_with_tests.sh      # DEBUG + BUILD_TESTS=ON
 
-Out-of-source in `build/`. Binaries: `bin/de_yolo_generic` (ONNX),
+Out-of-source in `build/`. Binaries: `bin/de_perceive` (ONNX backend),
 `bin/de_yolo_generic_rknn` (RKNN).
 
 ### CMake options
@@ -42,17 +42,30 @@ OpenCV 4+, Threads, ONNX Runtime (install via
 gated by `REQUIRE_RKNN_SDK`). Models: `best.onnx`, `yolo11n.onnx`,
 `models/`.
 
+## Observation contract
+
+The module publishes `TYPE_AndruavMessage_AI_OBSERVATIONS` (6546,
+`de_common/helpers/obs.hpp`): one message per processed frame carrying
+**every** detection (`cls`, `conf`, `box` top-left `[0..1]`), no best-box
+pick and no temporal smoothing (the track layer owns that). Backends
+implement `de::perceive::IPerceiveBackend` (`src/perceive/perceive_backend.hpp`,
+*observations out*, no image types); the module selects one with the
+required config key `"backend"` (`"onnx"`). Integration test:
+`BUILD_TESTS=ON` then `make run_perceive_tests` (needs `models/yolo11n.onnx`).
+On hosts whose `/usr/local` OpenCV needs a CUDA cmake config, pass
+`OpenCV_DIR=/usr/lib/x86_64-linux-gnu/cmake/opencv4` to `./build.sh`.
+
 ## Config
 
-- `de_yolo_ai_generic.config.module.json` — module config (ONNX variant,
+- `de_perceive.config.module.json` — module config (ONNX backend,
   WebClient UI).
 - `de_yolo_ai_generic_rknn.config.module.json` — RKNN variant config.
-- `de_yolo_ai_generic.config.local` — instance identity.
+- `de_perceive.config.local` — instance identity.
 
 ## Source layout & docs
 
 `src/` — `main.cpp` (ONNX entry), `main_rknn.cpp` (RKNN entry),
-`yolo_generic/`, `yolo_generic_rknn/`, `helpers/`, `de_common/`
+`perceive/` (module + backend contract; `perceive/backends/onnx/`), `yolo_generic_rknn/`, `helpers/`, `de_common/`
 (vendored), `defines.hpp`, `version.hpp`. `test/` — tests (built when
 `BUILD_TESTS=ON`); `test_module.sh` runs the module standalone. `wiki/`
 — `messages-documentation.md`. `resources/`, `models/` — models/assets.

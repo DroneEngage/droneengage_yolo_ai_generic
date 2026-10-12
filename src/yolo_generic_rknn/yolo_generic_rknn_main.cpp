@@ -4,7 +4,7 @@
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
 #include "yolo_generic_rknn_main.hpp"
-#include "../yolo_generic/video.hpp"
+#include "../perceive/video.hpp"
 
 using namespace de::yolo_generic_rknn;
 

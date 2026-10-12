@@ -32,7 +32,8 @@ Thumbs.db
 
 # Config files with local overrides
 *.config.local
-de_yolo_ai_generic.config.local
+de_perceive.config.local
+test/test_perceive_obs
 
 # Temporary files
 *.tmp
@@ -42,3 +43,4 @@ de_yolo_ai_generic.config.local
 # Core dumps
 core
 core.*
+test/check_version

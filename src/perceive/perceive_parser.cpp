@@ -2,11 +2,11 @@
 #include "../defines.hpp"
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/messages.hpp"
-#include "yolo_generic_parser.hpp"
+#include "perceive_parser.hpp"
 
-using namespace de::yolo_generic;
+using namespace de::perceive;
 
-void CYOLOGeneric_Parser::parseCommand(Json_de& andruav_message, const char* full_message, const int& full_message_length, int messageType, uint32_t permission)
+void CPerceive_Parser::parseCommand(Json_de& andruav_message, const char* full_message, const int& full_message_length, int messageType, uint32_t permission)
 {
     UNUSED(full_message);
     UNUSED(full_message_length);
@@ -68,7 +68,7 @@ void CYOLOGeneric_Parser::parseCommand(Json_de& andruav_message, const char* ful
     }
 }
 
-void CYOLOGeneric_Parser::parseRemoteExecute(Json_de& andruav_message)
+void CPerceive_Parser::parseRemoteExecute(Json_de& andruav_message)
 {
     const Json_de cmd = andruav_message[ANDRUAV_PROTOCOL_MESSAGE_CMD];
     

@@ -1,28 +1,28 @@
-#ifndef YOLO_GENERIC_PARSER_H
-#define YOLO_GENERIC_PARSER_H
+#ifndef PERCEIVE_PARSER_H
+#define PERCEIVE_PARSER_H
 
 #include "../helpers/json_nlohmann.hpp"
 #include "../de_common/de_databus/de_message_parser_base.hpp"
-#include "yolo_generic_main.hpp"
-#include "yolo_generic_facade.hpp"
+#include "perceive_main.hpp"
+#include "perceive_facade.hpp"
 
 using Json_de = nlohmann::json;
 
 namespace de
 {
-namespace yolo_generic
+namespace perceive
 {
 
-class CYOLOGeneric_Parser : public de::comm::CAndruavMessageParserBase
+class CPerceive_Parser : public de::comm::CAndruavMessageParserBase
 {
 public:
-    CYOLOGeneric_Parser()
-        : m_tracker_main(CYOLOGeneric_Main::getInstance()),
-          m_tracker_facade(CYOLOGeneric_Facade::getInstance())
+    CPerceive_Parser()
+        : m_tracker_main(CPerceive_Main::getInstance()),
+          m_tracker_facade(CPerceive_Facade::getInstance())
     {
     }
 
-    ~CYOLOGeneric_Parser() {}
+    ~CPerceive_Parser() {}
 
 protected:
     void parseRemoteExecute(Json_de &andruav_message) override;
@@ -40,8 +40,8 @@ protected:
     }
 
 private:
-    CYOLOGeneric_Main& m_tracker_main;
-    CYOLOGeneric_Facade& m_tracker_facade;
+    CPerceive_Main& m_tracker_main;
+    CPerceive_Facade& m_tracker_facade;
 };
 
 }

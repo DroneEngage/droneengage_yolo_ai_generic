@@ -30,21 +30,23 @@ It communicates through DroneEngage databus UDP channels and behaves as a plugga
 
 - Parse incoming control actions (`TYPE_AndruavMessage_AI_Recognition_ACTION`).
 - Handle remote execute requests (`TYPE_AndruavMessage_RemoteExecute`).
-- Send tracking target locations (`TYPE_AndruavMessage_AI_Recognition_TargetLocation`).
+- Send one observation frame per processed camera frame with every detection (`TYPE_AndruavMessage_AI_OBSERVATIONS`, 6546; see `de_common/helpers/obs.hpp`).
 - Send tracking statuses and class list (`TYPE_AndruavMessage_AI_Recognition_STATUS`).
 
 Main implementation files:
-- `src/yolo_generic/yolo_generic_parser.cpp`
-- `src/yolo_generic/yolo_generic_facade.cpp`
-- `src/yolo_generic/yolo_generic_main.cpp`
+- `src/perceive/perceive_parser.cpp`
+- `src/perceive/perceive_facade.cpp`
+- `src/perceive/perceive_main.cpp`
+- `src/perceive/perceive_backend.hpp` — the backend contract: *observations out*
+- `src/perceive/backends/onnx/` — the ONNX backend (YOLO11/YOLO26)
 
 ## Runtime Variants
 
 This repository supports two plugin runtime paths:
 
-1. `de_yolo_generic` (ONNX/OpenCV path)
+1. `de_perceive` (ONNX/OpenCV path; config key `"backend": "onnx"`)
 - Entry: `src/main.cpp`
-- Default config: `de_yolo_ai_generic.config.module.json`
+- Default config: `de_perceive.config.module.json`
 
 2. `de_yolo_generic_rknn` (RKNN/OpenCV path)
 - Entry: `src/main_rknn.cpp`
@@ -66,13 +68,13 @@ Produced binaries are placed in `bin/`.
 ONNX variant:
 
 ```bash
-./bin/de_yolo_generic -c ./de_yolo_ai_generic.config.module.json -b ./de_yolo_ai_generic.config.local
+./bin/de_perceive -c ./de_perceive.config.module.json -b ./de_perceive.config.local
 ```
 
 RKNN variant:
 
 ```bash
-./bin/de_yolo_generic_rknn -c ./de_yolo_ai_generic_rknn.config.module.json -b ./de_yolo_ai_generic.config.local
+./bin/de_yolo_generic_rknn -c ./de_yolo_ai_generic_rknn.config.module.json -b ./de_perceive.config.local
 ```
 
 Useful options:

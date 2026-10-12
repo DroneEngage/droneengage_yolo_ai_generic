@@ -6,7 +6,7 @@
 echo "=== YOLO AI Generic Module Test ==="
 
 # Check if the binary was built
-BINARY_PATH="/home/mhefny/TDisk/public_versions/drone_engage/droneengage_yolo_ai_generic/bin/de_yolo_generic.so"
+BINARY_PATH="/home/mhefny/TDisk/public_versions/drone_engage/droneengage_yolo_ai_generic/bin/de_perceive"
 
 if [ ! -f "$BINARY_PATH" ]; then
     echo "❌ Binary not found at $BINARY_PATH"

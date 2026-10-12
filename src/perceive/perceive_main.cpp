@@ -3,12 +3,13 @@
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
-#include "yolo_generic_main.hpp"
+#include "perceive_main.hpp"
 #include "video.hpp"
+#include "backends/onnx/onnx_backend_factory.hpp"
 
-using namespace de::yolo_generic;
+using namespace de::perceive;
 
-bool CYOLOGeneric_Main::init()
+bool CPerceive_Main::init()
 {
     de::CConfigFile& cConfigFile = de::CConfigFile::getInstance();
     const Json_de& jsonConfig = cConfigFile.GetConfigJSON();
@@ -123,67 +124,83 @@ bool CYOLOGeneric_Main::init()
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "class_names: " << _INFO_CONSOLE_TEXT 
               << "loaded " << m_class_names.size() << " classes." << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    // Use factory to initialize the appropriate detector based on model type
-    de::yolo_generic::CYOLODetectorFactory& factory = de::yolo_generic::CYOLODetectorFactory::getInstance();
+    if (!validateField(jsonConfig, "backend", nlohmann::json::value_t::string))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                  << "Missing field or bad string format " << _INFO_CONSOLE_BOLD_TEXT
+                  << " backend " << _NORMAL_CONSOLE_TEXT_ << "(supported: onnx)" << std::endl;
+        return false;
+    }
 
-    int frames_to_skip_between_messages = 15;
-    int frame_to_skip_between_track_process = 5;
-    bool de_camera_draw = false;
+    const std::string backend_name = jsonConfig["backend"].get<std::string>();
+
+    de::perceive::BackendConfig backend_config;
+    backend_config.source_video_device = source_video_device;
+    backend_config.output_video_device = output_video_device;
+    backend_config.model_path = model_path;
+    backend_config.class_names = m_class_names;
+    backend_config.frame_stride = 5;
+    backend_config.overlay_frames_between_updates = 5;
+    backend_config.de_camera_draw = false;
+
+    // the physical camera the frames come from; defaults to the source device
+    backend_config.cam_id = source_video_device;
+    if (jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
+    {
+        backend_config.cam_id = jsonConfig["source_video_device_name"].get<std::string>();
+    }
+    if (jsonConfig.contains("cam_id") && jsonConfig["cam_id"].is_string() && !jsonConfig["cam_id"].get<std::string>().empty())
+    {
+        backend_config.cam_id = jsonConfig["cam_id"].get<std::string>();
+    }
 
     if (jsonConfig.contains("advanced_tracking"))
     {
-        Json_de advanced_tracking = jsonConfig["advanced_tracking"];
-
-        if (advanced_tracking.contains("frames_to_skip_between_messages"))
-        {
-            frames_to_skip_between_messages = advanced_tracking["frames_to_skip_between_messages"].get<int>();
-        }
+        const Json_de& advanced_tracking = jsonConfig["advanced_tracking"];
 
         if (advanced_tracking.contains("frame_to_skip_between_track_process"))
         {
-            frame_to_skip_between_track_process = advanced_tracking["frame_to_skip_between_track_process"].get<int>();
+            backend_config.frame_stride = advanced_tracking["frame_to_skip_between_track_process"].get<int>();
+        }
+
+        if (advanced_tracking.contains("overlay_frames_between_updates"))
+        {
+            backend_config.overlay_frames_between_updates = advanced_tracking["overlay_frames_between_updates"].get<int>();
         }
 
         if (advanced_tracking.contains("de_camera_draw"))
         {
-            de_camera_draw = advanced_tracking["de_camera_draw"].get<bool>();
+            backend_config.de_camera_draw = advanced_tracking["de_camera_draw"].get<bool>();
         }
     }
 
     std::cout << _LOG_CONSOLE_BOLD_TEXT
-              << "Using de_camera_draw:" << _INFO_CONSOLE_BOLD_TEXT
-              << de_camera_draw << _NORMAL_CONSOLE_TEXT_
-              << std::endl;
+              << "backend:" << _INFO_CONSOLE_BOLD_TEXT << backend_name
+              << _LOG_CONSOLE_BOLD_TEXT << " cam_id:" << _INFO_CONSOLE_BOLD_TEXT << backend_config.cam_id
+              << _LOG_CONSOLE_BOLD_TEXT << " de_camera_draw:" << _INFO_CONSOLE_BOLD_TEXT << backend_config.de_camera_draw
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    // Initialize the appropriate detector using the factory
-    if (!factory.initializeDetector(source_video_device, model_path, output_video_device, m_class_names, this))
+    if (backend_name == "onnx")
     {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize YOLO detector"
+        m_backend = de::perceive::onnx::createOnnxBackend(model_path);
+    }
+    else
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                  << "unsupported backend " << _INFO_CONSOLE_BOLD_TEXT << backend_name
+                  << _NORMAL_CONSOLE_TEXT_ << " (supported: onnx)" << std::endl;
+        return false;
+    }
+
+    if (m_backend == nullptr || !m_backend->init(backend_config, this))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize perceive backend"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return false;
     }
 
-    // Get the appropriate detector instance based on model type
-    m_current_model_type = factory.detectModelType(model_path);
-
-    // Store the model type and use the appropriate detector
-    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
-        de::yolo_generic::CYOLOGenericDetector26::getInstance().setAdvancedTrackingParameters(
-            frames_to_skip_between_messages, frame_to_skip_between_track_process);
-        de::yolo_generic::CYOLOGenericDetector26::getInstance().setCameraDraw(de_camera_draw);
-    } else {
-        de::yolo_generic::CYOLOGenericDetector::getInstance().setAdvancedTrackingParameters(
-            frames_to_skip_between_messages, frame_to_skip_between_track_process);
-        de::yolo_generic::CYOLOGenericDetector::getInstance().setCameraDraw(de_camera_draw);
-    }
-
     m_exit_thread = false;
-    // Start the appropriate detector thread based on model type
-    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
-        m_threadDetectorID = std::thread {[&](){ de::yolo_generic::CYOLOGenericDetector26::getInstance().run(); }};
-    } else {
-        m_threadDetectorID = std::thread {[&](){ de::yolo_generic::CYOLOGenericDetector::getInstance().run(); }};
-    }
+    m_threadDetectorID = std::thread {[this](){ m_backend->run(); }};
 
     // Optionally auto-enable detection on startup
     if (validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean) &&
@@ -197,13 +214,11 @@ bool CYOLOGeneric_Main::init()
     return true;
 }
 
-bool CYOLOGeneric_Main::uninit()
+bool CPerceive_Main::uninit()
 {
-    // Stop the appropriate detector based on current model type
-    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
-        de::yolo_generic::CYOLOGenericDetector26::getInstance().stop();
-    } else {
-        de::yolo_generic::CYOLOGenericDetector::getInstance().stop();
+    if (m_backend != nullptr)
+    {
+        m_backend->stop();
     }
 
     if (m_threadDetectorID.joinable())
@@ -215,104 +230,82 @@ bool CYOLOGeneric_Main::uninit()
     return true;
 }
 
-void CYOLOGeneric_Main::onTrack(const Json_de targets)
+void CPerceive_Main::onObservations(const de::ai::ObservationFrame& frame)
 {
-    #ifdef DEBUG
-        std::cout << _INFO_CONSOLE_BOLD_TEXT << "onTrack >> " 
-        << _LOG_CONSOLE_BOLD_TEXT << targets.dump() << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        
-        m_trackerFacade.sendTrackingTargetsLocation(
-            std::string(""),
-            targets
-        );
-    #endif
+    m_facade.sendObservations(std::string(""), frame);
 }
 
-void CYOLOGeneric_Main::onBestObject(const Json_de targets)
-{
-    m_trackerFacade.sendTrackingBestTargetsLocation(
-        std::string(""),
-        targets
-    );
-}
-
-void CYOLOGeneric_Main::onTrackStatusChanged(const int& status)
+void CPerceive_Main::onDetectionStatus(const int& status)
 {
     m_ai_tracker_status = status;
 
-    m_trackerFacade.sendTrackingTargetStatus(
+    m_facade.sendTrackingTargetStatus(
         std::string(""),
         status
     );
 
     #ifdef DDEBUG
-    std::cout << _INFO_CONSOLE_BOLD_TEXT << "onTrackStatusChanged:" << _LOG_CONSOLE_BOLD_TEXT
+    std::cout << _INFO_CONSOLE_BOLD_TEXT << "onDetectionStatus:" << _LOG_CONSOLE_BOLD_TEXT
               << std::to_string(status) << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
 }
 
 /**
- * Called by the detector when de_camera_draw is enabled and the detection
+ * Called by the backend when de_camera_draw is enabled and the detection
  * set is updated. overlay_detections is an array of {x,y,w,h normalized
- * [0..1], label, best} forwarded to de_camera's overlay.
+ * [0..1], label} forwarded to de_camera's overlay.
  */
-void CYOLOGeneric_Main::onCameraOverlayDetections(const Json_de overlay_detections)
+void CPerceive_Main::onOverlayDetections(const Json_de overlay_detections)
 {
-    m_trackerFacade.sendCameraOverlayDetections(
+    m_facade.sendCameraOverlayDetections(
         std::string(""),
         overlay_detections
     );
 }
 
 /**
- * Called by the detector when the detection overlay shapes should be
+ * Called by the backend when the detection overlay shapes should be
  * removed from de_camera (detections lost, paused, stopped, or draw mode
  * disabled).
  */
-void CYOLOGeneric_Main::onCameraOverlayRemove()
+void CPerceive_Main::onOverlayRemove()
 {
-    m_trackerFacade.sendCameraOverlayRemove(
+    m_facade.sendCameraOverlayRemove(
         std::string("")
     );
 }
 
-void CYOLOGeneric_Main::startTrackingObjects(const Json_de& allowed_class_indices)
+void CPerceive_Main::startTrackingObjects(const Json_de& allowed_class_indices)
 {
     if (m_ai_tracker_status == TrackingTarget_STATUS_AI_Recognition_DISABLED)
     {
         return;
     }
 
-    // Use the appropriate detector based on current model type
-    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
-        de::yolo_generic::CYOLOGenericDetector26::getInstance().loadAllowedClassIndices(allowed_class_indices);
-        de::yolo_generic::CYOLOGenericDetector26::getInstance().detect();
-    } else {
-        de::yolo_generic::CYOLOGenericDetector::getInstance().loadAllowedClassIndices(allowed_class_indices);
-        de::yolo_generic::CYOLOGenericDetector::getInstance().detect();
-    }
+    if (m_backend == nullptr) return;
+
+    m_backend->loadAllowedClassIndices(allowed_class_indices);
+    m_backend->detect();
 }
 
-void CYOLOGeneric_Main::disableTracking()
+void CPerceive_Main::disableTracking()
 {
     pauseTracking();
 }
 
-void CYOLOGeneric_Main::pauseTracking()
+void CPerceive_Main::pauseTracking()
 {
-    // Use the appropriate detector based on current model type
-    if (m_current_model_type == de::yolo_generic::YOLOModelType::YOLO26) {
-        de::yolo_generic::CYOLOGenericDetector26::getInstance().pause();
-    } else {
-        de::yolo_generic::CYOLOGenericDetector::getInstance().pause();
+    if (m_backend != nullptr)
+    {
+        m_backend->pause();
     }
 }
 
-void CYOLOGeneric_Main::enableTracking()
+void CPerceive_Main::enableTracking()
 {
     m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_ENABLED;
 
-    m_trackerFacade.sendTrackingTargetStatus(
+    m_facade.sendTrackingTargetStatus(
         std::string(""),
         m_ai_tracker_status
     );

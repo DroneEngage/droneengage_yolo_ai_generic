@@ -7,11 +7,10 @@
 #include <fstream>
 #include <vector>
 #include <string>
-#include "../../helpers/colors.hpp"
-#include "../../helpers/helpers.hpp"
-#include "../../de_common/de_databus/messages.hpp"
+#include "../../../helpers/colors.hpp"
+#include "../../../de_common/helpers/helpers.hpp"
+#include "../../../de_common/de_databus/messages.hpp"
 #include "yolo_generic_detector_base.hpp"
-#include "../stability_detector.hpp"
 
 using namespace de::yolo_generic;
 
@@ -19,25 +18,31 @@ CYOLOGenericDetectorBase::CYOLOGenericDetectorBase()
 {
 }
 
-bool CYOLOGenericDetectorBase::init(const std::string& cam_path, const std::string& onnx_model_path,
-                                    const std::string& virtual_device_path, std::vector<std::string>& classNames,
-                                    CCallBack_YOLOGeneric* callback)
+bool CYOLOGenericDetectorBase::initModel(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
 {
-    m_source_video_device = cam_path;
-    m_onnx_model_path = onnx_model_path;
-    m_output_video_device = virtual_device_path;
-    m_class_names = classNames;
-    m_callback = callback;
+    m_config = config;
+    m_sink = sink;
+    m_source_video_device = config.source_video_device;
+    m_onnx_model_path = config.model_path;
+    m_output_video_device = config.output_video_device;
+    m_class_names = config.class_names;
+    m_frame_stride = config.frame_stride <= 0 ? 1 : config.frame_stride;
+    m_overlay_frames_between_updates = config.overlay_frames_between_updates <= 0 ? 1 : config.overlay_frames_between_updates;
+    m_de_camera_draw = config.de_camera_draw;
     m_exit_thread = false;
-    
-    m_max_frames_without_detection = m_frames_to_skip_between_messages * 2;
-    m_stability_window = std::max(5, m_frames_to_skip_between_messages / 10);
+    m_is_detection_active = false;
+    m_object_found = false;
+    m_overlay_shapes_drawn = false;
+    m_track_process_counter = 0;
+    m_overlay_counter = 0;
 
-    // Initialize per-instance stability detector with default frame size.
-    m_stability_detector.initializeHeatMap(640, 480);
-    m_stability_detector.setFrameDimensions(640, 480);
+    std::cout << _LOG_CONSOLE_BOLD_TEXT
+              << "frame_to_skip_between_track_process: " << _INFO_CONSOLE_TEXT << m_frame_stride
+              << _LOG_CONSOLE_BOLD_TEXT << ", overlay_frames_between_updates: " << _INFO_CONSOLE_TEXT
+              << m_overlay_frames_between_updates << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
 #ifdef ONNX_RUNTIME_AVAILABLE
+    cleanupONNXRuntime();   // re-init releases a previous session
     std::cout << _INFO_CONSOLE_TEXT << "Initializing ONNX Runtime support for " << getModelName() << "... " << _NORMAL_CONSOLE_TEXT_ << std::endl;
     
     if (!initONNXRuntime()) {
@@ -46,10 +51,20 @@ bool CYOLOGenericDetectorBase::init(const std::string& cam_path, const std::stri
     }
     
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "ONNX Runtime initialized successfully for " << getModelName() << ". " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    return true;
 #else
     std::cout << _INFO_CONSOLE_TEXT << "ONNX Runtime support not available. " << _NORMAL_CONSOLE_TEXT_ << std::endl;
     std::cout << _INFO_CONSOLE_TEXT << "YOLO detection functionality is disabled. " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    return false;
 #endif
+}
+
+bool CYOLOGenericDetectorBase::init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
+{
+    if (!initModel(config, sink))
+    {
+        return false;
+    }
 
     // Try opening camera via V4L2 backend first, then fallback to index
     std::cout << _INFO_CONSOLE_TEXT << "Opening source video device: " << _LOG_CONSOLE_BOLD_TEXT 
@@ -186,13 +201,15 @@ int CYOLOGenericDetectorBase::run()
             continue;
         }
 
+        const uint64_t tm_capture = get_time_usec_monotonic();
+
         if (m_is_detection_active)
         {
             m_track_process_counter++;
-            if (m_track_process_counter >= m_frame_to_skip_between_track_process)
+            if (m_track_process_counter >= m_frame_stride)
             {
                 m_track_process_counter = 0;
-                processFrame(frame);
+                processFrame(frame, tm_capture);
             }
             else
             {
@@ -219,11 +236,11 @@ void CYOLOGenericDetectorBase::detect()
 {
     m_is_detection_active = true;
     m_track_process_counter = 0;
-    m_message_counter = 0;
+    m_overlay_counter = 0;
     
-    if (m_callback != nullptr)
+    if (m_sink != nullptr)
     {
-        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_ENABLED);
+        m_sink->onDetectionStatus(TrackingTarget_STATUS_AI_Recognition_ENABLED);
     }
 }
 
@@ -232,12 +249,13 @@ void CYOLOGenericDetectorBase::pause()
     std::cout << "pause" <<std::endl;
     m_is_detection_active = false;
     m_track_process_counter = 0;
-    m_message_counter = 0;
+    m_overlay_counter = 0;
+    m_object_found = false;
     clearCameraOverlayShapes();
 
-    if (m_callback != nullptr)
+    if (m_sink != nullptr)
     {
-        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DISABLED);
+        m_sink->onDetectionStatus(TrackingTarget_STATUS_AI_Recognition_DISABLED);
     }
 }
 
@@ -248,47 +266,22 @@ void CYOLOGenericDetectorBase::stop()
     clearCameraOverlayShapes();
 }
 
-void CYOLOGenericDetectorBase::setCameraDraw(const bool de_camera_draw)
-{
-    if (!de_camera_draw)
-    {
-        clearCameraOverlayShapes();
-    }
-    m_de_camera_draw = de_camera_draw;
-}
-
 void CYOLOGenericDetectorBase::clearCameraOverlayShapes()
 {
-    if (m_overlay_shapes_drawn && m_callback != nullptr)
+    if (m_overlay_shapes_drawn && m_sink != nullptr)
     {
-        m_callback->onCameraOverlayRemove();
+        m_sink->onOverlayRemove();
     }
     m_overlay_shapes_drawn = false;
 }
 
 /**
  * Maps raw detections to the overlay payload consumed by the facade:
- * {x,y,w,h normalized [0..1], label, best}. The best entry is the highest
- * confidence detection, matching drawDetections().
+ * {x,y,w,h normalized [0..1], label}.
  */
 Json_de CYOLOGenericDetectorBase::buildOverlayDetections(const std::vector<Json_de>& detections) const
 {
     Json_de overlay_detections = Json_de::array();
-
-    const Json_de* best_detection = nullptr;
-    float best_confidence = -1.0f;
-    for (const auto& detection : detections)
-    {
-        if (detection.contains("confidence"))
-        {
-            const float conf = detection["confidence"].get<float>();
-            if (conf > best_confidence)
-            {
-                best_confidence = conf;
-                best_detection = &detection;
-            }
-        }
-    }
 
     for (const auto& detection : detections)
     {
@@ -302,8 +295,7 @@ Json_de CYOLOGenericDetectorBase::buildOverlayDetections(const std::vector<Json_
             {"x", detection["x"]},
             {"y", detection["y"]},
             {"w", detection["w"]},
-            {"h", detection["h"]},
-            {"best", (best_detection != nullptr && &detection == best_detection)}
+            {"h", detection["h"]}
         };
 
         if (detection.contains("class_name") && detection.contains("confidence"))
@@ -340,127 +332,130 @@ void CYOLOGenericDetectorBase::loadAllowedClassIndices(const Json_de& json_array
     std::cout << _INFO_CONSOLE_BOLD_TEXT << "Loaded " << m_allowed_class_indices.size() 
               << " allowed class indices" << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
-
-    m_stability_detector.loadAllowedClassIndices(json_array);
 }
 
-void CYOLOGenericDetectorBase::setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
-                                                             const int frame_to_skip_between_track_process)
+#ifdef ONNX_RUNTIME_AVAILABLE
+/**
+ * Runs the model on one frame and returns every detection above the
+ * confidence threshold after NMS. Returns false when inference could not run.
+ */
+bool CYOLOGenericDetectorBase::infer(const cv::Mat& frame, std::vector<Json_de>& detections)
 {
-    m_frames_to_skip_between_messages = frames_to_skip_between_messages <= 0 ? 1 : frames_to_skip_between_messages;
-    m_frame_to_skip_between_track_process = frame_to_skip_between_track_process <= 0 ? 1 : frame_to_skip_between_track_process;
-    
-    m_stability_detector.setAdvancedTrackingParameters(
-        m_frames_to_skip_between_messages,
-        m_frame_to_skip_between_track_process);
+    if (m_ort_session == nullptr)
+    {
+        return false;
+    }
 
-    std::cout << _LOG_CONSOLE_BOLD_TEXT
-              << "frames_to_skip_between_messages: " <<  _INFO_CONSOLE_TEXT << m_frames_to_skip_between_messages
-              << _LOG_CONSOLE_BOLD_TEXT << ", frame_to_skip_between_track_process: " << _INFO_CONSOLE_TEXT
-              << m_frame_to_skip_between_track_process << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        // Preprocess frame for YOLO
+        cv::Mat processed_frame = preprocessFrame(frame);
+
+        cv::Mat float_img;
+        processed_frame.convertTo(float_img, CV_32FC3, 1.0 / 255.0);
+
+        std::vector<float> input_tensor_values(1 * 3 * m_input_height * m_input_width);
+        std::vector<cv::Mat> channels(3);
+        for (int i = 0; i < 3; ++i) {
+            channels[i] = cv::Mat(m_input_height, m_input_width, CV_32FC1,
+                                  input_tensor_values.data() + (i * m_input_height * m_input_width));
+        }
+        cv::split(float_img, channels);
+
+        // Run inference (simplified version)
+        const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+        if (ort_api == nullptr) {
+            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to get ONNX Runtime API" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            return false;
+        }
+        
+        OrtMemoryInfo* memory_info;
+        OrtStatus* status = ort_api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory_info);
+        if (status != nullptr) {
+            ort_api->ReleaseStatus(status);
+            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create memory info" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            return false;
+        }
+        
+        OrtValue* input_tensor = nullptr;
+        std::vector<int64_t> input_shape = {1, 3, m_input_height, m_input_width};
+        status = ort_api->CreateTensorWithDataAsOrtValue(memory_info, input_tensor_values.data(), 
+                                                     input_tensor_values.size() * sizeof(float), 
+                                                     input_shape.data(), input_shape.size(), 
+                                                     ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input_tensor);
+        
+        ort_api->ReleaseMemoryInfo(memory_info);
+        
+        if (status != nullptr || input_tensor == nullptr) {
+            ort_api->ReleaseStatus(status);
+            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create input tensor" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            return false;
+        }
+        
+        // Run inference
+        OrtValue* output_tensors[1] = {nullptr};
+        status = ort_api->Run(m_ort_session, nullptr, m_input_names.data(), &input_tensor, 1, 
+                              m_output_names.data(), 1, output_tensors);
+        
+        ort_api->ReleaseValue(input_tensor);
+        
+        if (status != nullptr) {
+            ort_api->ReleaseStatus(status);
+            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to run inference" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            return false;
+        }
+        
+        // Post-process results using derived class implementation
+        detections = postprocessOutput(output_tensors, 1, frame.cols, frame.rows);
+        
+        // Cleanup
+        for (int i = 0; i < 1; ++i) {
+            if (output_tensors[i] != nullptr) {
+                ort_api->ReleaseValue(output_tensors[i]);
+            }
+        }
+
+    return true;
+}
+#endif
+
+bool CYOLOGenericDetectorBase::processImage(const cv::Mat& image)
+{
+#ifdef ONNX_RUNTIME_AVAILABLE
+    if (image.empty())
+    {
+        return false;
+    }
+
+    std::vector<Json_de> detections;
+    if (!infer(image, detections))
+    {
+        return false;
+    }
+
+    publishObservations(detections, image.cols, image.rows, get_time_usec_monotonic());
+    return true;
+#else
+    (void)image;
+    return false;
+#endif
 }
 
-void CYOLOGenericDetectorBase::processFrame(cv::Mat& frame)
+void CYOLOGenericDetectorBase::processFrame(cv::Mat& frame, uint64_t tm_capture)
 {
     try
     {
-        // Update stability detector frame dimensions when needed.
-        if (m_frame_width != frame.cols || m_frame_height != frame.rows) {
-            m_stability_detector.initializeHeatMap(frame.cols, frame.rows);
-            m_frame_width = frame.cols;
-            m_frame_height = frame.rows;
-            m_stability_detector.setFrameDimensions(frame.cols, frame.rows);
-        }
-
 #ifdef ONNX_RUNTIME_AVAILABLE
         std::vector<Json_de> detections;
-#endif
-#ifdef ONNX_RUNTIME_AVAILABLE
-        if (m_ort_session != nullptr)
+        if (infer(frame, detections))
         {
-            // Preprocess frame for YOLO
-            cv::Mat processed_frame = preprocessFrame(frame);
-
-            cv::Mat float_img;
-            processed_frame.convertTo(float_img, CV_32FC3, 1.0 / 255.0);
-
-            std::vector<float> input_tensor_values(1 * 3 * m_input_height * m_input_width);
-            std::vector<cv::Mat> channels(3);
-            for (int i = 0; i < 3; ++i) {
-                channels[i] = cv::Mat(m_input_height, m_input_width, CV_32FC1,
-                                      input_tensor_values.data() + (i * m_input_height * m_input_width));
-            }
-            cv::split(float_img, channels);
-
-            // Run inference (simplified version)
-            const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
-            if (ort_api == nullptr) {
-                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to get ONNX Runtime API" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                return;
-            }
-            
-            OrtMemoryInfo* memory_info;
-            OrtStatus* status = ort_api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory_info);
-            if (status != nullptr) {
-                ort_api->ReleaseStatus(status);
-                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create memory info" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                return;
-            }
-            
-            OrtValue* input_tensor = nullptr;
-            std::vector<int64_t> input_shape = {1, 3, m_input_height, m_input_width};
-            status = ort_api->CreateTensorWithDataAsOrtValue(memory_info, input_tensor_values.data(), 
-                                                         input_tensor_values.size() * sizeof(float), 
-                                                         input_shape.data(), input_shape.size(), 
-                                                         ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input_tensor);
-            
-            ort_api->ReleaseMemoryInfo(memory_info);
-            
-            if (status != nullptr || input_tensor == nullptr) {
-                ort_api->ReleaseStatus(status);
-                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to create input tensor" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                return;
-            }
-            
-            // Run inference
-            OrtValue* output_tensors[1] = {nullptr};
-            status = ort_api->Run(m_ort_session, nullptr, m_input_names.data(), &input_tensor, 1, 
-                                  m_output_names.data(), 1, output_tensors);
-            
-            ort_api->ReleaseValue(input_tensor);
-            
-            if (status != nullptr) {
-                ort_api->ReleaseStatus(status);
-                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to run inference" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                return;
-            }
-            
-            // Post-process results using derived class implementation
-            detections = postprocessOutput(output_tensors, 1, frame.cols, frame.rows);
-            
-            // Cleanup
-            for (int i = 0; i < 1; ++i) {
-                if (output_tensors[i] != nullptr) {
-                    ort_api->ReleaseValue(output_tensors[i]);
-                }
-            }
-            
-            // Update candidate tracking every frame detection runs
-            updateDetectionCandidates(detections);
-            
-            // Send detections via callback and draw on frame
-            sendDetectionsCallback(detections);
+            publishObservations(detections, frame.cols, frame.rows, tm_capture);
+            publishOverlay(detections);
             if (!m_de_camera_draw)
             {
                 drawDetections(frame, detections);
             }
         }
-        else
 #endif
-        {
-            // No ONNX Runtime available - just pass through
-        }
-        
+
         // Write processed frame to output device
         if (m_video_writer.isOpened())
         {
@@ -475,19 +470,9 @@ void CYOLOGenericDetectorBase::processFrame(cv::Mat& frame)
 
 void CYOLOGenericDetectorBase::drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections)
 {
-    const Json_de* best_detection = nullptr;
-    float best_confidence = -1.0f;
-    
-    for (const auto& detection : detections) {
-        if (detection.contains("confidence")) {
-            float conf = detection["confidence"].get<float>();
-            if (conf > best_confidence) {
-                best_confidence = conf;
-                best_detection = &detection;
-            }
-        }
-    }
-    
+    const cv::Scalar color(0, 255, 0);
+    const int thickness = 2;
+
     for (const auto& detection : detections) {
         if (detection.contains("x") && detection.contains("y") && 
             detection.contains("w") && detection.contains("h")) {
@@ -517,10 +502,6 @@ void CYOLOGenericDetectorBase::drawDetections(cv::Mat& frame, const std::vector<
                 h = static_cast<int>(nh * static_cast<float>(frame.rows));
             }
             
-            bool is_best = (best_detection != nullptr && &detection == best_detection);
-            cv::Scalar color = is_best ? cv::Scalar(255, 255, 0) : cv::Scalar(0, 255, 0);
-            int thickness = is_best ? 3 : 2;
-            
             cv::rectangle(frame, cv::Point(x, y), cv::Point(x + w, y + h), color, thickness);
             
             if (detection.contains("class_name")) {
@@ -533,65 +514,85 @@ void CYOLOGenericDetectorBase::drawDetections(cv::Mat& frame, const std::vector<
     }
 }
 
-void CYOLOGenericDetectorBase::updateDetectionCandidates(const std::vector<Json_de>& detections)
+/**
+ * Publishes ONE observation frame for the processed frame: every detection,
+ * unselected and unsmoothed. Boxes are normalized to the (unrotated) sensor
+ * frame, top-left origin. A frame with no detections is still published
+ * (empty list) so consumers can age their tracks.
+ */
+void CYOLOGenericDetectorBase::publishObservations(const std::vector<Json_de>& detections, int frame_width, int frame_height, uint64_t tm_capture)
 {
-    m_stability_detector.updateDetectionCandidates(detections);
-}
+    if (m_sink == nullptr || frame_width <= 0 || frame_height <= 0) return;
 
-Json_de CYOLOGenericDetectorBase::getBestStableCandidate() const
-{
-    return m_stability_detector.getBestStableCandidate();
-}
+    de::ai::ObservationFrame frame;
+    frame.cam_id = m_config.cam_id;
+    frame.tm_capture = static_cast<int64_t>(tm_capture);
 
-void CYOLOGenericDetectorBase::sendDetectionsCallback(const std::vector<Json_de>& detections)
-{
-    if (m_callback != nullptr) {
-        m_message_counter++;
-        if (m_message_counter >= m_frames_to_skip_between_messages)
+    for (const auto& detection : detections)
+    {
+        if (!(detection.contains("px") && detection.contains("py") &&
+              detection.contains("pw") && detection.contains("ph") &&
+              detection.contains("confidence") && detection.contains("class_id")))
         {
-            m_message_counter = 0;
-            const bool object_found = !detections.empty();
-            if (object_found) {
-                m_callback->onTrack(detections);
-            }
-
-            if (object_found) {
-                    m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DETECTED);
-#ifdef DDEBUG
-                    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Object Detected." << _NORMAL_CONSOLE_TEXT_ << std::endl;
-#endif
-                } else {
-                    m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_LOST);
-#ifdef DDEBUG
-                    std::cout << _INFO_CONSOLE_BOLD_TEXT << "No Object Found." << _NORMAL_CONSOLE_TEXT_ << std::endl;
-#endif
-                }
-                m_object_found = object_found;
-            
-            Json_de best_stable = getBestStableCandidate();
-            if (!best_stable.empty())
-            {
-                m_callback->onBestObject(best_stable);
-            }
-
-            if (m_de_camera_draw)
-            {
-                // Detection boxes are drawn by de_camera's overlay library on
-                // the streamed frame instead of painting them on the output
-                // frame. Sent on the messaging cadence; every update is a
-                // full SET_SHAPE batch so de_camera recovers the shapes after
-                // a restart or a CLEAR.
-                if (object_found)
-                {
-                    m_callback->onCameraOverlayDetections(buildOverlayDetections(detections));
-                    m_overlay_shapes_drawn = true;
-                }
-                else
-                {
-                    clearCameraOverlayShapes();
-                }
-            }
+            continue;
         }
+
+        de::ai::Observation o;
+        o.x = detection["px"].get<double>() / static_cast<double>(frame_width);
+        o.y = detection["py"].get<double>() / static_cast<double>(frame_height);
+        o.w = detection["pw"].get<double>() / static_cast<double>(frame_width);
+        o.h = detection["ph"].get<double>() / static_cast<double>(frame_height);
+
+        // keep the box inside [0..1] against rounding at the frame border
+        o.x = std::max(0.0, std::min(1.0, o.x));
+        o.y = std::max(0.0, std::min(1.0, o.y));
+        o.w = std::min(o.w, 1.0 - o.x);
+        o.h = std::min(o.h, 1.0 - o.y);
+        if (o.w <= 0.0 || o.h <= 0.0) continue;
+
+        o.conf = std::max(0.0, std::min(1.0, detection["confidence"].get<double>()));
+
+        o.has_cls_id = true;
+        o.cls_id = detection["class_id"].get<int>();
+        o.cls = (o.cls_id >= 0 && static_cast<size_t>(o.cls_id) < m_class_names.size())
+                    ? m_class_names[o.cls_id] : std::string("unknown");
+
+        frame.obs.push_back(o);
+    }
+
+    m_sink->onObservations(frame);
+
+    const bool object_found = !frame.obs.empty();
+    if (object_found != m_object_found)
+    {
+        m_object_found = object_found;
+        m_sink->onDetectionStatus(object_found ? TrackingTarget_STATUS_AI_Recognition_DETECTED
+                                               : TrackingTarget_STATUS_AI_Recognition_LOST);
+    }
+}
+
+/**
+ * Detection boxes are drawn by de_camera's overlay library on the streamed
+ * frame instead of painting them on the output frame. Sent on a slower
+ * cadence than the observations; every update is a full SET_SHAPE batch so
+ * de_camera recovers the shapes after a restart or a CLEAR.
+ */
+void CYOLOGenericDetectorBase::publishOverlay(const std::vector<Json_de>& detections)
+{
+    if (!m_de_camera_draw || m_sink == nullptr) return;
+
+    m_overlay_counter++;
+    if (m_overlay_counter < m_overlay_frames_between_updates) return;
+    m_overlay_counter = 0;
+
+    if (!detections.empty())
+    {
+        m_sink->onOverlayDetections(buildOverlayDetections(detections));
+        m_overlay_shapes_drawn = true;
+    }
+    else
+    {
+        clearCameraOverlayShapes();
     }
 }
 
@@ -816,78 +817,3 @@ std::vector<int> CYOLOGenericDetectorBase::nmsBoxes(const std::vector<cv::Rect>&
     return keep;
 }
 #endif
-
-void CYOLOGenericDetectorBase::initializeHeatMap(int frame_width, int frame_height)
-{
-    // Initialize heat grid
-    m_heat_grid.resize(m_heat_grid_size);
-    for (int i = 0; i < m_heat_grid_size; i++) {
-        m_heat_grid[i].resize(m_heat_grid_size);
-    }
-    
-    // Define center region (central 50% of frame)
-    int center_x = frame_width / 4;
-    int center_y = frame_height / 4;
-    int center_w = frame_width / 2;
-    int center_h = frame_height / 2;
-    m_center_region = cv::Rect(center_x, center_y, center_w, center_h);
-    
-    // Initialize heat map visualization
-    m_heat_map = cv::Mat::zeros(frame_height, frame_width, CV_32F);
-}
-
-void CYOLOGenericDetectorBase::updateHeatMap(const std::vector<Json_de>& detections)
-{
-    // Decay existing heat
-    for (auto& row : m_heat_grid) {
-        for (auto& cell : row) {
-            cell.heat_value *= m_heat_decay_rate;
-        }
-    }
-    
-    // Update heat based on current detections
-    for (const auto& detection : detections) {
-        if (!detection.contains("x") || !detection.contains("y") || 
-            !detection.contains("w") || !detection.contains("h")) continue;
-        
-        int x = detection["x"].get<int>();
-        int y = detection["y"].get<int>();
-        int w = detection["w"].get<int>();
-        int h = detection["h"].get<int>();
-        
-        cv::Point center(x + w/2, y + h/2);
-        
-        // Map to grid coordinates
-        int grid_x = (center.x * m_heat_grid_size) / 640;  // Assuming 640x480 base
-        int grid_y = (center.y * m_heat_grid_size) / 480;
-        
-        grid_x = std::max(0, std::min(m_heat_grid_size - 1, grid_x));
-        grid_y = std::max(0, std::min(m_heat_grid_size - 1, grid_y));
-        
-        // Update heat cell
-        m_heat_grid[grid_y][grid_x].heat_value += 1.0f;
-        m_heat_grid[grid_y][grid_x].frame_count++;
-        m_heat_grid[grid_y][grid_x].last_position = cv::Point2f(center.x, center.y);
-    }
-}
-
-float CYOLOGenericDetectorBase::calculatePositionScore(const cv::Rect& bbox) const
-{
-    cv::Point center(bbox.x + bbox.width/2, bbox.y + bbox.height/2);
-    
-    // Check if object is in center region
-    bool in_center = m_center_region.contains(center);
-    float center_bonus = in_center ? m_center_preference_weight : 0.0f;
-    
-    // Get heat at this position
-    int grid_x = (center.x * m_heat_grid_size) / 640;
-    int grid_y = (center.y * m_heat_grid_size) / 480;
-    
-    grid_x = std::max(0, std::min(m_heat_grid_size - 1, grid_x));
-    grid_y = std::max(0, std::min(m_heat_grid_size - 1, grid_y));
-    
-    float heat_score = m_heat_grid[grid_y][grid_x].heat_value / 10.0f;  // Normalize
-    heat_score = std::min(1.0f, heat_score);
-    
-    return center_bonus + heat_score * 0.2f;  // Heat contributes 20% to position score
-}
