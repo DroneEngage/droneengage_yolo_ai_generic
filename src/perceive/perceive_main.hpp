@@ -7,6 +7,7 @@
 #include "../de_common/de_databus/de_common_callback.hpp"
 #include "perceive_facade.hpp"
 #include "perceive_backend.hpp"
+#include "tracking_sink.hpp"
 #include "../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;
@@ -72,6 +73,7 @@ private:
     std::vector<std::string> m_class_names;
 
     de::perceive::IPerceiveBackend* m_backend = nullptr;
+    de::perceive::CTrackingSink m_tracking_sink{this};
 
     de::perceive::CPerceive_Facade& m_facade = de::perceive::CPerceive_Facade::getInstance();
 };

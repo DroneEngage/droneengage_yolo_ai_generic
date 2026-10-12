@@ -20,6 +20,16 @@
     // optional, default: source_video_device_name, else source_video_device
     //"cam_id": "DE-TRK",
 
+    // Track stage (the only temporal filter): a detection is published only once
+    // it belongs to a confirmed track, and always carries its stable "trk" id.
+    // Counts are in PROCESSED frames (see frame_to_skip_between_track_process).
+    "track": {
+        "confirm_hits": 3,   // matched frames in a row before a track is published
+        "max_misses": 5,     // consecutive missed frames a confirmed track survives
+        "iou_min": 0.3,      // min IoU for a detection to join a track
+        "min_conf": 0.25     // detections below this are ignored
+    },
+
     // Advanced Parameters:
     "advanced_tracking": {
         // run inference on every Nth captured frame; one observation message is sent per processed frame

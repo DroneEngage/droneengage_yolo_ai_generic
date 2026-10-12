@@ -174,6 +174,24 @@ bool CPerceive_Main::init()
         }
     }
 
+    de::ai::TrackManagerConfig track_config;
+    if (jsonConfig.contains("track") && jsonConfig["track"].is_object())
+    {
+        const Json_de& track = jsonConfig["track"];
+        if (track.contains("confirm_hits") && track["confirm_hits"].is_number_integer()) track_config.confirm_hits = track["confirm_hits"].get<int>();
+        if (track.contains("max_misses") && track["max_misses"].is_number_integer())     track_config.max_misses = track["max_misses"].get<int>();
+        if (track.contains("iou_min") && track["iou_min"].is_number())                   track_config.iou_min = track["iou_min"].get<double>();
+        if (track.contains("min_conf") && track["min_conf"].is_number())                 track_config.min_conf = track["min_conf"].get<double>();
+    }
+    m_tracking_sink.configure(track_config);
+
+    std::cout << _LOG_CONSOLE_BOLD_TEXT
+              << "track: confirm_hits=" << _INFO_CONSOLE_BOLD_TEXT << track_config.confirm_hits
+              << _LOG_CONSOLE_BOLD_TEXT << " max_misses=" << _INFO_CONSOLE_BOLD_TEXT << track_config.max_misses
+              << _LOG_CONSOLE_BOLD_TEXT << " iou_min=" << _INFO_CONSOLE_BOLD_TEXT << track_config.iou_min
+              << _LOG_CONSOLE_BOLD_TEXT << " min_conf=" << _INFO_CONSOLE_BOLD_TEXT << track_config.min_conf
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
     std::cout << _LOG_CONSOLE_BOLD_TEXT
               << "backend:" << _INFO_CONSOLE_BOLD_TEXT << backend_name
               << _LOG_CONSOLE_BOLD_TEXT << " cam_id:" << _INFO_CONSOLE_BOLD_TEXT << backend_config.cam_id
@@ -192,7 +210,7 @@ bool CPerceive_Main::init()
         return false;
     }
 
-    if (m_backend == nullptr || !m_backend->init(backend_config, this))
+    if (m_backend == nullptr || !m_backend->init(backend_config, &m_tracking_sink))
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize perceive backend"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
@@ -299,6 +317,8 @@ void CPerceive_Main::pauseTracking()
     {
         m_backend->pause();
     }
+
+    m_tracking_sink.reset();
 }
 
 void CPerceive_Main::enableTracking()

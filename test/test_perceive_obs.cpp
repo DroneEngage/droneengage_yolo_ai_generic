@@ -17,6 +17,7 @@
 
 #include "../src/de_common/de_databus/messages.hpp"
 #include "../src/perceive/perceive_backend.hpp"
+#include "../src/perceive/tracking_sink.hpp"
 #include "../src/perceive/backends/onnx/yolo_generic_detector_11.hpp"
 #include "../src/perceive/backends/onnx/onnx_backend_factory.hpp"
 
@@ -192,6 +193,66 @@ bool test_class_selection()
     return true;
 }
 
+bool test_tracked_observations()
+{
+    std::cout << "Testing: through the track stage every published entry carries a stable trk..." << std::endl;
+
+    CollectingSink downstream;
+    de::perceive::CTrackingSink tracking(&downstream);
+    de::ai::TrackManagerConfig tc;
+    tc.confirm_hits = 3;
+    tracking.configure(tc);
+
+    BackendGuard guard;
+    auto& backend = de::yolo_generic::CYOLOGenericDetector::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &tracking));
+    backend.loadAllowedClassIndices(Json_de::array());
+
+    // a short synthetic clip: the test image sliding right by 3 px per frame
+    const int FRAMES = 8;
+    for (int i = 0; i < FRAMES; ++i)
+    {
+        cv::Mat m = (cv::Mat_<double>(2, 3) << 1, 0, 3.0 * i, 0, 1, 0);
+        cv::Mat shifted;
+        cv::warpAffine(g_image, shifted, m, g_image.size());
+        ASSERT_TRUE(backend.processImage(shifted));
+    }
+
+    ASSERT_EQ(downstream.frames.size(), (size_t) FRAMES);   // still one frame per processed image
+
+    // nothing is confirmed before confirm_hits matched frames
+    ASSERT_EQ(downstream.frames[0].obs.size(), (size_t) 0);
+    ASSERT_EQ(downstream.frames[1].obs.size(), (size_t) 0);
+
+    // from the third frame on: every entry has a trk, ids stay the same frame to frame
+    ASSERT_TRUE(!downstream.frames[2].obs.empty());
+    for (int i = 2; i < FRAMES; ++i)
+    {
+        const de::ai::ObservationFrame& f = downstream.frames[i];
+        ASSERT_TRUE(wireValid(f));
+        for (const auto& o : f.obs) ASSERT_TRUE(o.has_trk && o.trk > 0);
+    }
+
+    // the people confirmed in frame 3 keep their ids in the last frame
+    int still_tracked = 0;
+    for (const auto& a : downstream.frames[2].obs)
+    {
+        for (const auto& b : downstream.frames[FRAMES - 1].obs)
+        {
+            if (a.trk == b.trk) { ASSERT_EQ(a.cls, b.cls); ++still_tracked; }
+        }
+    }
+    ASSERT_TRUE(still_tracked >= 1);
+
+    // an empty frame passes through the stage without inventing detections
+    cv::Mat black = cv::Mat::zeros(480, 640, CV_8UC3);
+    ASSERT_TRUE(backend.processImage(black));
+    ASSERT_EQ(downstream.frames.back().obs.size(), (size_t) 0);
+
+    std::cout << "passed (" << downstream.frames[2].obs.size() << " confirmed, " << still_tracked << " kept id)" << std::endl;
+    return true;
+}
+
 bool test_factory_and_interface()
 {
     std::cout << "Testing: factory returns the onnx backend behind the interface..." << std::endl;
@@ -225,6 +286,7 @@ int main(int argc, char** argv)
     ok &= test_all_detections_published();
     ok &= test_one_frame_per_image_and_empty_frames();
     ok &= test_class_selection();
+    ok &= test_tracked_observations();
 
     if (ok)
     {

@@ -46,8 +46,12 @@ gated by `REQUIRE_RKNN_SDK`). Models: `best.onnx`, `yolo11n.onnx`,
 
 The module publishes `TYPE_AndruavMessage_AI_OBSERVATIONS` (6546,
 `de_common/helpers/obs.hpp`): one message per processed frame carrying
-**every** detection (`cls`, `conf`, `box` top-left `[0..1]`), no best-box
-pick and no temporal smoothing (the track layer owns that). Backends
+detection of a **confirmed track** (`trk`, `cls`, `conf`, `box` top-left
+`[0..1]`). Backends report everything they see every frame; the track stage
+(`src/perceive/tracking_sink.hpp` over `de_common/helpers/track_manager.hpp`,
+config group `"track"`) is the module's only temporal filter and confirms
+tracks, so nothing is published before `confirm_hits` matched frames. No
+best-box pick anywhere. Backends
 implement `de::perceive::IPerceiveBackend` (`src/perceive/perceive_backend.hpp`,
 *observations out*, no image types); the module selects one with the
 required config key `"backend"` (`"onnx"`). Integration test:
