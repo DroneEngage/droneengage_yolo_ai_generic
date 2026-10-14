@@ -7,7 +7,15 @@
 #include "perceive_main.hpp"
 #include "perceive_capabilities.hpp"
 #include "video.hpp"
+#ifdef PERCEIVE_BACKEND_ONNX
 #include "backends/onnx/onnx_backend_factory.hpp"
+#endif
+#ifdef PERCEIVE_BACKEND_IMX500_UDP
+#include "backends/imx500_udp/imx500_udp_backend.hpp"
+#endif
+#ifdef PERCEIVE_BACKEND_HAILO
+#include "backends/hailo/hailo_backend.hpp"
+#endif
 
 using namespace de::perceive;
 
@@ -16,94 +24,146 @@ bool CPerceive_Main::init()
     de::CConfigFile& cConfigFile = de::CConfigFile::getInstance();
     const Json_de& jsonConfig = cConfigFile.GetConfigJSON();
 
+    std::string supported_backends;
+#ifdef PERCEIVE_BACKEND_ONNX
+    supported_backends += "onnx, ";
+#endif
+#ifdef PERCEIVE_BACKEND_IMX500_UDP
+    supported_backends += "imx500_udp, ";
+#endif
+#ifdef PERCEIVE_BACKEND_HAILO
+    supported_backends += "hailo, ";
+#endif
+    if (supported_backends.size() >= 2) supported_backends.resize(supported_backends.size() - 2);
+
+    if (!validateField(jsonConfig, "backend", nlohmann::json::value_t::string))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                  << "Missing field or bad string format " << _INFO_CONSOLE_BOLD_TEXT
+                  << " backend " << _NORMAL_CONSOLE_TEXT_ << "(supported: " << supported_backends << ")" << std::endl;
+        return false;
+    }
+
+    const std::string backend_name = jsonConfig["backend"].get<std::string>();
+    m_backend_name = backend_name;
+
+    bool backend_supported = false;
+#ifdef PERCEIVE_BACKEND_ONNX
+    backend_supported = backend_supported || (backend_name == "onnx");
+#endif
+#ifdef PERCEIVE_BACKEND_IMX500_UDP
+    backend_supported = backend_supported || (backend_name == "imx500_udp");
+#endif
+#ifdef PERCEIVE_BACKEND_HAILO
+    backend_supported = backend_supported || (backend_name == "hailo");
+#endif
+    if (!backend_supported)
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                  << "unsupported backend " << _INFO_CONSOLE_BOLD_TEXT << backend_name
+                  << _NORMAL_CONSOLE_TEXT_ << " (supported: " << supported_backends << ")" << std::endl;
+        return false;
+    }
+
+    // a detections-over-UDP backend has no video devices and no model file
+    const bool backend_reads_video = (backend_name != "imx500_udp");
+    const bool backend_needs_model = (backend_name != "imx500_udp");
+
     std::string source_video_device = "";
     std::string output_video_device = "";
+    std::string model_path = "";
 
-    // Resolve source video device by name if provided
-    if (jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
+    if (backend_reads_video)
     {
-        const std::string source_name = jsonConfig["source_video_device_name"].get<std::string>();
-        const int source_index = de::tracker::CVideo::findVideoDeviceIndex(source_name);
-        if (source_index >= 0)
+        // Resolve source video device by name if provided
+        if (jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
         {
-            source_video_device = std::string("/dev/video") + std::to_string(source_index);
-            std::cout << _LOG_CONSOLE_BOLD_TEXT << "Using source_video_device_name:"
-                      << _INFO_CONSOLE_BOLD_TEXT << source_name << " -> " << source_video_device
-                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            const std::string source_name = jsonConfig["source_video_device_name"].get<std::string>();
+            const int source_index = de::tracker::CVideo::findVideoDeviceIndex(source_name);
+            if (source_index >= 0)
+            {
+                source_video_device = std::string("/dev/video") + std::to_string(source_index);
+                std::cout << _LOG_CONSOLE_BOLD_TEXT << "Using source_video_device_name:"
+                          << _INFO_CONSOLE_BOLD_TEXT << source_name << " -> " << source_video_device
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            }
         }
-    }
 
-    if (source_video_device.empty())
-    {
-        if (!jsonConfig.contains("source_video_device"))
+        if (source_video_device.empty())
         {
-            std::cout << _ERROR_CONSOLE_BOLD_TEXT_
-                      << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
-                      << CConfigFile::getInstance().getFileName()
-                      << " does not have field " << _ERROR_CONSOLE_TEXT_
-                      << "[source_video_device]" << _NORMAL_CONSOLE_TEXT_
-                      << std::endl;
+            if (!jsonConfig.contains("source_video_device"))
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                          << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                          << CConfigFile::getInstance().getFileName()
+                          << " does not have field " << _ERROR_CONSOLE_TEXT_
+                          << "[source_video_device]" << _NORMAL_CONSOLE_TEXT_
+                          << std::endl;
 
-            return false;
+                return false;
+            }
+            else {
+                source_video_device = jsonConfig["source_video_device"].get<std::string>();
+
+                std::cout << _LOG_CONSOLE_BOLD_TEXT
+                          << "Using source_video_device:" << _INFO_CONSOLE_BOLD_TEXT
+                          << source_video_device << _NORMAL_CONSOLE_TEXT_
+                          << std::endl;
+            }
         }
-        else {
-            source_video_device = jsonConfig["source_video_device"].get<std::string>();
 
-            std::cout << _LOG_CONSOLE_BOLD_TEXT
-                      << "Using source_video_device:" << _INFO_CONSOLE_BOLD_TEXT
-                      << source_video_device << _NORMAL_CONSOLE_TEXT_
-                      << std::endl;
-        }
-    }
-
-    // Resolve output video device by name if provided
-    if (jsonConfig.contains("output_video_device_name") && jsonConfig["output_video_device_name"].is_string())
-    {
-        const std::string output_name = jsonConfig["output_video_device_name"].get<std::string>();
-        const int output_index = de::tracker::CVideo::findVideoDeviceIndex(output_name);
-        if (output_index >= 0)
+        // Resolve output video device by name if provided
+        if (jsonConfig.contains("output_video_device_name") && jsonConfig["output_video_device_name"].is_string())
         {
-            output_video_device = std::string("/dev/video") + std::to_string(output_index);
-            std::cout << _LOG_CONSOLE_BOLD_TEXT << "Using output_video_device_name:"
-                      << _INFO_CONSOLE_BOLD_TEXT << output_name << " -> " << output_video_device
-                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            const std::string output_name = jsonConfig["output_video_device_name"].get<std::string>();
+            const int output_index = de::tracker::CVideo::findVideoDeviceIndex(output_name);
+            if (output_index >= 0)
+            {
+                output_video_device = std::string("/dev/video") + std::to_string(output_index);
+                std::cout << _LOG_CONSOLE_BOLD_TEXT << "Using output_video_device_name:"
+                          << _INFO_CONSOLE_BOLD_TEXT << output_name << " -> " << output_video_device
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            }
         }
-    }
 
-    if (output_video_device.empty())
-    {
-        if (!jsonConfig.contains("output_video_device"))
+        if (output_video_device.empty())
         {
-            std::cout << _ERROR_CONSOLE_BOLD_TEXT_
-                      << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
-                      << CConfigFile::getInstance().getFileName()
-                      << " does not have field " << _ERROR_CONSOLE_TEXT_
-                      << "[output_video_device]" << _NORMAL_CONSOLE_TEXT_
-                      << std::endl;
+            if (!jsonConfig.contains("output_video_device"))
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                          << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                          << CConfigFile::getInstance().getFileName()
+                          << " does not have field " << _ERROR_CONSOLE_TEXT_
+                          << "[output_video_device]" << _NORMAL_CONSOLE_TEXT_
+                          << std::endl;
 
-            return false;
-        }
-        else {
-            output_video_device = jsonConfig["output_video_device"].get<std::string>();
+                return false;
+            }
+            else {
+                output_video_device = jsonConfig["output_video_device"].get<std::string>();
 
-            std::cout << _LOG_CONSOLE_BOLD_TEXT
-                      << "Using output_video_device:" << _INFO_CONSOLE_BOLD_TEXT
-                      << output_video_device << _NORMAL_CONSOLE_TEXT_
-                      << std::endl;
+                std::cout << _LOG_CONSOLE_BOLD_TEXT
+                          << "Using output_video_device:" << _INFO_CONSOLE_BOLD_TEXT
+                          << output_video_device << _NORMAL_CONSOLE_TEXT_
+                          << std::endl;
+            }
         }
     }
 
-    if (!validateField(jsonConfig, "model_path", nlohmann::json::value_t::string))
+    if (backend_needs_model)
     {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_ 
-                  << " Missing field or bad string format " << _INFO_CONSOLE_BOLD_TEXT 
-                  << " model_path " << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        exit(1);
+        if (!validateField(jsonConfig, "model_path", nlohmann::json::value_t::string))
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                      << " Missing field or bad string format " << _INFO_CONSOLE_BOLD_TEXT
+                      << " model_path " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            exit(1);
+        }
+
+        model_path = jsonConfig["model_path"].get<std::string>();
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "model_path: " << _INFO_CONSOLE_TEXT
+                  << model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
-    
-    std::string model_path = jsonConfig["model_path"].get<std::string>();
-    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "model_path: " << _INFO_CONSOLE_TEXT 
-              << model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     if (!validateField(jsonConfig, "class_names", nlohmann::json::value_t::array))
     {
@@ -126,17 +186,6 @@ bool CPerceive_Main::init()
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "class_names: " << _INFO_CONSOLE_TEXT 
               << "loaded " << m_class_names.size() << " classes." << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    if (!validateField(jsonConfig, "backend", nlohmann::json::value_t::string))
-    {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
-                  << "Missing field or bad string format " << _INFO_CONSOLE_BOLD_TEXT
-                  << " backend " << _NORMAL_CONSOLE_TEXT_ << "(supported: onnx)" << std::endl;
-        return false;
-    }
-
-    const std::string backend_name = jsonConfig["backend"].get<std::string>();
-    m_backend_name = backend_name;
-
     de::perceive::BackendConfig backend_config;
     backend_config.source_video_device = source_video_device;
     backend_config.output_video_device = output_video_device;
@@ -156,7 +205,16 @@ bool CPerceive_Main::init()
     {
         backend_config.cam_id = jsonConfig["cam_id"].get<std::string>();
     }
+    if (backend_config.cam_id.empty())
+    {
+        backend_config.cam_id = backend_name;
+    }
     m_cam_id = backend_config.cam_id;
+
+    if (jsonConfig.contains("external_ai_feed_port") && jsonConfig["external_ai_feed_port"].is_number_unsigned())
+    {
+        backend_config.external_ai_feed_port = jsonConfig["external_ai_feed_port"].get<int>();
+    }
 
     // optional camera geometry/throughput for the perceive capability advert; 0 = unknown
     if (jsonConfig.contains("fps") && jsonConfig["fps"].is_number())
@@ -212,15 +270,31 @@ bool CPerceive_Main::init()
               << _LOG_CONSOLE_BOLD_TEXT << " de_camera_draw:" << _INFO_CONSOLE_BOLD_TEXT << backend_config.de_camera_draw
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
+#ifdef PERCEIVE_BACKEND_ONNX
     if (backend_name == "onnx")
     {
         m_backend = de::perceive::onnx::createOnnxBackend(model_path);
     }
     else
+#endif
+#ifdef PERCEIVE_BACKEND_IMX500_UDP
+    if (backend_name == "imx500_udp")
+    {
+        m_backend = &de::perceive::imx500_udp::CImx500UdpBackend::getInstance();
+    }
+    else
+#endif
+#ifdef PERCEIVE_BACKEND_HAILO
+    if (backend_name == "hailo")
+    {
+        m_backend = &de::perceive::hailo::CHailoBackend::getInstance();
+    }
+    else
+#endif
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
                   << "unsupported backend " << _INFO_CONSOLE_BOLD_TEXT << backend_name
-                  << _NORMAL_CONSOLE_TEXT_ << " (supported: onnx)" << std::endl;
+                  << _NORMAL_CONSOLE_TEXT_ << " (supported: " << supported_backends << ")" << std::endl;
         return false;
     }
 

@@ -3,8 +3,10 @@
 DroneEngage generic YOLO AI tracker plugin (`de_yolo_ai_generic`).
 AI tracking/recognition provider for the DroneEngage system — receives
 AI control commands from DroneEngage, runs YOLO inference (ONNX Runtime
-on GPU/CPU, or RKNN on Rockchip NPU), and reports detections back.
-Portable counterpart to `droneengage_yolo_ai` (which is Hailo-specific).
+on GPU/CPU, RKNN on Rockchip NPU, HailoRT on Pi5+Hailo8L), or takes
+detections over UDP (IMX500 / rpicam-apps DE postprocessor), and reports
+them back. `droneengage_yolo_ai` is retired — its hailo and imx500_udp
+sources live here as `de_perceive` backends.
 See parent `../AGENTS.md` for the **virtual video device pipeline**
 contract and `de_common` vendoring.
 
@@ -29,6 +31,15 @@ Out-of-source in `build/`. Binaries: `bin/de_perceive` (ONNX backend),
 - `REQUIRE_RKNN_SDK` (default OFF) — fail the build when the RKNN SDK is
   missing. Leave OFF to gracefully skip the RKNN target on non-Rockchip
   hosts.
+- `TEST_MODE` (default ON on non-ARM hosts, OFF on aarch64/arm) — compile
+  out the `hailo` and `imx500_udp` backends so the module builds on x86
+  dev machines without the hardware pieces.
+- `PERCEIVE_BACKEND_IMX500_UDP` (default ON) — UDP-detection backend;
+  portable (plain sockets), forced OFF by `TEST_MODE`.
+- `PERCEIVE_BACKEND_HAILO` / `REQUIRE_HAILO_RT` — the `hailo` backend is
+  compiled when HailoRT (`hailo/hailort.hpp` + `libhailort`) is found and
+  `TEST_MODE` is OFF; `REQUIRE_HAILO_RT=ON` makes a missing HailoRT a
+  configure error.
 - Auto-increment build number from `.version` on RELEASE
   (MAJOR.MINOR.BUGFIX.BUILD). Bump via `MAJOR_VERSION`/`MINOR_VERSION`/
   `BUGFIX_VERSION` in `CMakeLists.txt`.
@@ -39,8 +50,10 @@ Out-of-source in `build/`. Binaries: `bin/de_perceive` (ONNX backend),
 
 OpenCV 4+, Threads, ONNX Runtime (install via
 `./install_onnx_runtime.sh`), RKNN SDK for the RKNN target (optional,
-gated by `REQUIRE_RKNN_SDK`). Models: `best.onnx`, `yolo11n.onnx`,
-`models/`.
+gated by `REQUIRE_RKNN_SDK`), HailoRT for the `hailo` backend
+(`sudo apt install hailort`, Raspberry Pi OS repo; optional, auto-detected).
+Models: `best.onnx`, `yolo11n.onnx`, `models/`; `yolov8s.hef` for Hailo
+(copy from `droneengage_yolo_ai`).
 
 ## Observation contract
 
@@ -54,8 +67,12 @@ tracks, so nothing is published before `confirm_hits` matched frames. No
 best-box pick anywhere. Backends
 implement `de::perceive::IPerceiveBackend` (`src/perceive/perceive_backend.hpp`,
 *observations out*, no image types); the module selects one with the
-required config key `"backend"` (`"onnx"`). Integration test:
-`BUILD_TESTS=ON` then `make run_perceive_tests` (needs `models/yolo11n.onnx`).
+required config key `"backend"`: `"onnx"`, `"imx500_udp"` (detections over
+UDP on `external_ai_feed_port`, no video/model), or `"hailo"` (when
+compiled in). Integration test:
+`BUILD_TESTS=ON` then `make run_perceive_tests` (needs `models/yolo11n.onnx`);
+`test/test_perceive_hailo_obs` (NMS->obs builder) and
+`test/test_perceive_imx500_udp` (recorded UDP packet -> obs) run on x86.
 On hosts whose `/usr/local` OpenCV needs a CUDA cmake config, pass
 `OpenCV_DIR=/usr/lib/x86_64-linux-gnu/cmake/opencv4` to `./build.sh`.
 
@@ -69,7 +86,9 @@ On hosts whose `/usr/local` OpenCV needs a CUDA cmake config, pass
 ## Source layout & docs
 
 `src/` — `main.cpp` (ONNX entry), `main_rknn.cpp` (RKNN entry),
-`perceive/` (module + backend contract; `perceive/backends/onnx/`), `yolo_generic_rknn/`, `helpers/`, `de_common/`
+`perceive/` (module + backend contract; `perceive/backends/onnx/`,
+`perceive/backends/imx500_udp/`, `perceive/backends/hailo/` —
+`hailo_nms_obs.hpp` is the Hailo-free obs builder used by x86 tests), `yolo_generic_rknn/`, `helpers/`, `de_common/`
 (vendored), `defines.hpp`, `version.hpp`. `test/` — tests (built when
 `BUILD_TESTS=ON`); `test_module.sh` runs the module standalone. `wiki/`
 — `messages-documentation.md`. `resources/`, `models/` — models/assets.

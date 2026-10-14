@@ -55,6 +55,7 @@ struct BackendConfig
     int frame_stride = 1;                       // process every Nth captured frame
     int overlay_frames_between_updates = 5;     // de_camera overlay refresh cadence
     bool de_camera_draw = false;
+    int external_ai_feed_port = 12347;          // imx500_udp: UDP port carrying detection packets
 };
 
 class IPerceiveBackend

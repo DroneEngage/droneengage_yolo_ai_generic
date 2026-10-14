@@ -1,0 +1,80 @@
+#ifndef PERCEIVE_HAILO_BACKEND_H
+#define PERCEIVE_HAILO_BACKEND_H
+
+/**
+ * @brief de_perceive backend "hailo": V4L2 capture -> HailoRT (HEF model,
+ * NMS on chip) -> observations. Ported from droneengage_yolo_ai yolo_ai.cpp.
+ *
+ * Compiled only when PERCEIVE_BACKEND_HAILO is defined (HailoRT found and
+ * TEST_MODE off); on other hosts the backend is not part of the binary.
+ * The NMS-output -> observation mapping lives in hailo_nms_obs.hpp which is
+ * Hailo-free and unit-tested on x86.
+ */
+
+#include <set>
+#include <atomic>
+
+#include "../../perceive_backend.hpp"
+
+namespace de
+{
+namespace perceive
+{
+namespace hailo
+{
+
+class CHailoBackend : public de::perceive::IPerceiveBackend
+{
+public:
+    static CHailoBackend& getInstance()
+    {
+        static CHailoBackend instance;
+        return instance;
+    }
+
+    CHailoBackend(CHailoBackend const&) = delete;
+    void operator=(CHailoBackend const&) = delete;
+
+    // de::perceive::IPerceiveBackend
+    std::string name() const override { return "hailo"; }
+    bool init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink) override;
+    bool uninit() override;
+    int run() override;
+    void stop() override;
+    void detect() override;
+    void pause() override;
+    void loadAllowedClassIndices(const Json_de& json_array) override;
+
+private:
+    CHailoBackend() = default;
+
+    void clearCameraOverlayShapes();
+    void publishOverlay(Json_de& overlay_list, const int best_overlay_index, const uint64_t frame_counter);
+
+private:
+    de::perceive::BackendConfig m_config;
+    de::perceive::IObservationSink* m_sink = nullptr;
+
+    std::atomic_bool m_exit_thread {true};
+    std::atomic_bool m_is_detection_active {false};
+    bool m_object_found = false;
+    bool m_de_camera_draw = false;
+    bool m_overlay_shapes_drawn = false;
+    int m_overlay_frames_between_updates = 5;
+
+    std::string m_source_video_device;
+    std::string m_output_video_device;
+    std::string m_hef_model_path;
+    std::vector<std::string> m_class_names;
+
+    std::set<size_t> m_allowed_class_indices;
+
+    float m_confidence_threshold = 0.5f;
+    float m_nms_iou_threshold = 0.45f;
+};
+
+}
+}
+}
+
+#endif // PERCEIVE_HAILO_BACKEND_H

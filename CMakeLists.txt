@@ -98,6 +98,53 @@ option(DDEBUG       "Enable detailed debug output"     OFF)
 option(BUILD_TESTS  "Build test binaries"             OFF)
 option(BUILD_RKNN_APP "Build separate RKNN app target" ON)
 option(REQUIRE_RKNN_SDK "Fail build when RKNN SDK is missing" OFF)
+# TEST_MODE: hardware/external-feed backends compiled out. Defaults ON on
+# non-ARM hosts (x86 dev machines) like the old module's TEST_MODE_NO_HAILO_LINK.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm)")
+    set(TEST_MODE_DEFAULT OFF)
+else()
+    set(TEST_MODE_DEFAULT ON)
+endif()
+option(TEST_MODE "Compile out the hailo + imx500_udp perceive backends" ${TEST_MODE_DEFAULT})
+option(PERCEIVE_BACKEND_ONNX "Build the onnx backend (needs ONNX Runtime)" ON)
+option(PERCEIVE_BACKEND_IMX500_UDP "Build the imx500_udp backend (UDP detections in, no video)" ON)
+option(REQUIRE_HAILO_RT "Fail build when HailoRT (hailo backend) is missing" OFF)
+
+# The RKNN build skips ONNX Runtime entirely, so the onnx backend cannot be
+# part of it; the other backends still produce a de_perceive binary.
+if(BUILD_RKNN_APP AND PERCEIVE_BACKEND_ONNX)
+    set(PERCEIVE_BACKEND_ONNX OFF)
+    message(STATUS "RKNN app build: 'onnx' backend disabled (ONNX Runtime skipped)")
+endif()
+
+# ──────────────────────────────────────────────────────────────
+# Perceive backend availability
+# ──────────────────────────────────────────────────────────────
+# TEST_MODE forces the hardware/external-feed backends out so the module
+# builds on x86 and test hosts.
+if(TEST_MODE)
+    set(PERCEIVE_BACKEND_IMX500_UDP OFF)
+    set(PERCEIVE_BACKEND_HAILO OFF)
+    message(STATUS "${Yellow}TEST_MODE: hailo + imx500_udp backends compiled out.${ColourReset}")
+else()
+    # imx500_udp is portable (plain UDP sockets); default ON.
+    # hailo compiles only when HailoRT headers+lib are present.
+    find_path(HAILORT_INCLUDE_DIR hailo/hailort.hpp)
+    find_library(HAILORT_LIBRARY NAMES hailort)
+
+    if(HAILORT_INCLUDE_DIR AND HAILORT_LIBRARY)
+        set(PERCEIVE_BACKEND_HAILO ON)
+        message(STATUS "HailoRT found - 'hailo' backend enabled")
+        message(STATUS "  Include: ${HAILORT_INCLUDE_DIR}")
+        message(STATUS "  Lib:     ${HAILORT_LIBRARY}")
+    else()
+        set(PERCEIVE_BACKEND_HAILO OFF)
+        message(STATUS "HailoRT not found - 'hailo' backend excluded")
+        if(REQUIRE_HAILO_RT)
+            message(FATAL_ERROR "REQUIRE_HAILO_RT is ON but HailoRT was not found.")
+        endif()
+    endif()
+endif()
 
 # ──────────────────────────────────────────────────────────────
 # Dependencies
@@ -111,8 +158,8 @@ message(STATUS "OpenCV include dirs: ${OpenCV_INCLUDE_DIRS}")
 # ──────────────────────────────────────────────────────────────
 # ONNX Runtime (force 1.18.1 GPU for CUDA 11.8) - only for ONNX app
 # ──────────────────────────────────────────────────────────────
-if(NOT BUILD_RKNN_APP)
-set(ONNXRUNTIME_ROOT "/opt/onnxruntime-gpu-1.18.1")
+if(PERCEIVE_BACKEND_ONNX)
+set(ONNXRUNTIME_ROOT "/opt/onnxruntime-gpu-1.18.1" CACHE PATH "ONNX Runtime install root")
 
 find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_c_api.h
     PATHS ${ONNXRUNTIME_ROOT}/include
@@ -130,18 +177,21 @@ find_library(ONNXRUNTIME_PROVIDERS_CUDA
     NO_DEFAULT_PATH
 )
 
-if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIBRARY AND ONNXRUNTIME_PROVIDERS_CUDA)
+if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIBRARY)
     set(ONNXRUNTIME_FOUND TRUE)
-    add_compile_definitions(ONNX_RUNTIME_AVAILABLE USE_ONNX_GPU)
-    message(STATUS "Using ONNX Runtime GPU 1.18.1 at: ${ONNXRUNTIME_ROOT}")
+    add_compile_definitions(ONNX_RUNTIME_AVAILABLE)
+    if(ONNXRUNTIME_PROVIDERS_CUDA)
+        add_compile_definitions(USE_ONNX_GPU)
+        message(STATUS "  CUDA EP: ${ONNXRUNTIME_PROVIDERS_CUDA}")
+    endif()
+    message(STATUS "Using ONNX Runtime at: ${ONNXRUNTIME_ROOT}")
     message(STATUS "  Include: ${ONNXRUNTIME_INCLUDE_DIR}")
     message(STATUS "  Lib:     ${ONNXRUNTIME_LIBRARY}")
-    message(STATUS "  CUDA EP: ${ONNXRUNTIME_PROVIDERS_CUDA}")
 else()
-    message(FATAL_ERROR "ONNX Runtime 1.18.1 GPU not found in ${ONNXRUNTIME_ROOT}")
+    message(FATAL_ERROR "ONNX Runtime not found in ${ONNXRUNTIME_ROOT} (set ONNXRUNTIME_ROOT or PERCEIVE_BACKEND_ONNX=OFF)")
 endif()
 else()
-    message(STATUS "Skipping ONNX Runtime for RKNN build")
+    message(STATUS "Skipping ONNX Runtime ('onnx' backend disabled)")
 endif()
 
 # ──────────────────────────────────────────────────────────────
@@ -152,8 +202,22 @@ file(GLOB ALL_SOURCES
     "src/de_common/de_databus/*.cpp"
     "src/de_common/helpers/*.cpp"
     "src/perceive/*.cpp"
-    "src/perceive/backends/onnx/*.cpp"
 )
+
+if(PERCEIVE_BACKEND_ONNX)
+    file(GLOB ONNX_SOURCES "src/perceive/backends/onnx/*.cpp")
+    list(APPEND ALL_SOURCES ${ONNX_SOURCES})
+endif()
+
+# Perceive backends gated by availability/TEST_MODE
+if(PERCEIVE_BACKEND_IMX500_UDP)
+    file(GLOB IMX500_UDP_SOURCES "src/perceive/backends/imx500_udp/*.cpp")
+    list(APPEND ALL_SOURCES ${IMX500_UDP_SOURCES})
+endif()
+if(PERCEIVE_BACKEND_HAILO)
+    file(GLOB HAILO_SOURCES "src/perceive/backends/hailo/*.cpp")
+    list(APPEND ALL_SOURCES ${HAILO_SOURCES})
+endif()
 
 # src/helpers/* are stale copies of de_common helpers - the de_common
 # versions above win (newer: unix-socket fallback, monotonic clock)
@@ -168,9 +232,10 @@ set(SOURCES ${ALL_SOURCES})
 # ──────────────────────────────────────────────────────────────
 # Target – SHARED library (.so)
 # ──────────────────────────────────────────────────────────────
-# Generic ONNX executable (only when not building RKNN app)
+# de_perceive: built whenever at least one perceive backend is enabled
+# (no longer tied to NOT BUILD_RKNN_APP now that non-ONNX backends exist).
 # ──────────────────────────────────────────────────────────────
-if(NOT BUILD_RKNN_APP)
+if(PERCEIVE_BACKEND_ONNX OR PERCEIVE_BACKEND_IMX500_UDP OR PERCEIVE_BACKEND_HAILO)
 add_executable(de_perceive ${SOURCES})
 
 target_include_directories(de_perceive
@@ -182,11 +247,15 @@ target_include_directories(de_perceive
 
 # Link them (very important – providers_cuda must be explicit)
 target_link_libraries(de_perceive PRIVATE
-    ${ONNXRUNTIME_LIBRARY}
-    ${ONNXRUNTIME_PROVIDERS_CUDA}
     ${OpenCV_LIBS}
     Threads::Threads
 )
+if(PERCEIVE_BACKEND_ONNX)
+    target_link_libraries(de_perceive PRIVATE
+        ${ONNXRUNTIME_LIBRARY}
+        ${ONNXRUNTIME_PROVIDERS_CUDA}
+    )
+endif()
 
 # Critical for runtime library finding
 set_target_properties(de_perceive PROPERTIES
@@ -202,8 +271,17 @@ target_compile_definitions(de_perceive
         $<$<BOOL:${DDEBUG}>:DDEBUG>
         $<$<CONFIG:DEBUG>:DEBUG>
         $<$<CONFIG:RELEASE>:RELEASE>
+        $<$<BOOL:${TEST_MODE}>:TEST_MODE>
+        $<$<BOOL:${PERCEIVE_BACKEND_ONNX}>:PERCEIVE_BACKEND_ONNX>
+        $<$<BOOL:${PERCEIVE_BACKEND_IMX500_UDP}>:PERCEIVE_BACKEND_IMX500_UDP>
+        $<$<BOOL:${PERCEIVE_BACKEND_HAILO}>:PERCEIVE_BACKEND_HAILO>
         __APP__VERSION__=\"${__APP__VERSION__}\"
 )
+
+if(PERCEIVE_BACKEND_HAILO)
+    target_include_directories(de_perceive PRIVATE ${HAILORT_INCLUDE_DIR})
+    target_link_libraries(de_perceive PRIVATE ${HAILORT_LIBRARY})
+endif()
 
 target_compile_options(de_perceive
     PRIVATE
@@ -225,7 +303,7 @@ configure_file(
     COPYONLY
 )
 else()
-    message(STATUS "Skipping de_perceive target for RKNN build")
+    message(STATUS "Skipping de_perceive target (no perceive backend enabled)")
 endif()
 
 if(BUILD_RKNN_APP)
@@ -306,7 +384,8 @@ endif()
 # ──────────────────────────────────────────────────────────────
 if(BUILD_TESTS)
     message(STATUS "Building test binaries...")
-    
+
+if(PERCEIVE_BACKEND_ONNX)
     # Test CUDA binary
     add_executable(test_cuda test/test_cuda.cpp)
     target_include_directories(test_cuda PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
@@ -358,6 +437,42 @@ if(BUILD_TESTS)
         BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
     )
     add_custom_target(run_perceive_tests COMMAND test_perceive_obs DEPENDS test_perceive_obs)
+endif() # PERCEIVE_BACKEND_ONNX
+
+    # hailo NMS-output -> obs builder test (pure header path, no HailoRT needed)
+    add_executable(test_perceive_hailo_obs
+        test/test_perceive_hailo_obs.cpp
+    )
+    target_include_directories(test_perceive_hailo_obs PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(test_perceive_hailo_obs PRIVATE
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+    set_target_properties(test_perceive_hailo_obs PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+    )
+
+    # imx500_udp backend test: recorded wire packet -> obs (loopback socket)
+    add_executable(test_perceive_imx500_udp
+        test/test_perceive_imx500_udp.cpp
+        src/perceive/backends/imx500_udp/imx500_udp_receiver.cpp
+        src/perceive/backends/imx500_udp/imx500_udp_backend.cpp
+        src/de_common/helpers/helpers.cpp
+    )
+    target_include_directories(test_perceive_imx500_udp PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${OpenCV_INCLUDE_DIRS}
+    )
+    target_compile_definitions(test_perceive_imx500_udp PRIVATE
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+    target_link_libraries(test_perceive_imx500_udp PRIVATE
+        Threads::Threads
+    )
+    set_target_properties(test_perceive_imx500_udp PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+    )
 
     message(STATUS "Test binaries will be built in test/ directory")
 endif()
@@ -372,6 +487,9 @@ message(STATUS "ONNX Runtime support : ${ONNXRUNTIME_FOUND} (GPU=${USE_ONNX_GPU}
 message(STATUS "OpenCV               : ${OpenCV_VERSION}")
 message(STATUS "Version              : ${__APP__VERSION__}")
 message(STATUS "Build RKNN app       : ${BUILD_RKNN_APP}")
+message(STATUS "TEST_MODE            : ${TEST_MODE}")
+message(STATUS "Backend imx500_udp   : ${PERCEIVE_BACKEND_IMX500_UDP}")
+message(STATUS "Backend hailo        : ${PERCEIVE_BACKEND_HAILO}")
 message(STATUS "${Yellow}===================================================${ColourReset}")
 
 # ──────────────────────────────────────────────────────────────

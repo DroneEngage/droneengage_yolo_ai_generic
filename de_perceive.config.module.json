@@ -12,8 +12,18 @@
     // Auto-enable detection on startup
     "auto_enable_detection": true,
 
-    // Perceiver backend: "onnx" (ONNX Runtime). Required.
+    // Perceiver backend: "onnx" (ONNX Runtime, needs model_path + video devices),
+    // "imx500_udp" (IMX500/rpicam-apps detections over UDP, no video/model needed;
+    //             set "external_ai_feed_port" below; a degenerate packet w=0/h=0
+    //             means "nothing seen"),
+    // "hailo" (HailoRT on Pi5+Hailo8L, model_path = .hef file; built only when
+    //          HailoRT is installed and TEST_MODE is off).
+    // Required.
     "backend": "onnx",
+
+    // imx500_udp only: UDP port the AI-camera postprocessor sends detections to.
+    // optional, default: 12347
+    //"external_ai_feed_port": 12347,
 
     // Camera the frames come from; stamped on every observation message and
     // used by the geo projector to pick the camera mount.
