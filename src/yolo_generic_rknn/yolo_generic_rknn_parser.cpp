@@ -44,11 +44,6 @@ void CYOLOGenericRKNN_Parser::parseCommand(Json_de& andruav_message, const char*
                 }
                 break;
 
-                case TrackingTarget_ACTION_AI_Recognition_CLASS_LIST:
-                {
-                    m_tracker_facade.sendTrackingClassesList(std::string(""));
-                }
-                break;
             }
         }
         break;

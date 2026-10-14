@@ -58,12 +58,6 @@ public:
     void onCameraOverlayDetections(const Json_de overlay_detections) override;
     void onCameraOverlayRemove() override;
 
-public:
-    inline const std::vector<std::string> getTrackingObjectsList()
-    {
-        return m_class_names;
-    }
-
 private:
     bool m_exit_thread = true;
     int m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_DISABLED;

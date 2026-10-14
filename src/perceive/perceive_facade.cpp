@@ -3,7 +3,6 @@
 
 #include "../helpers/colors.hpp"
 #include "perceive_facade.hpp"
-#include "perceive_main.hpp"
 #include "../de_common/de_databus/messages.hpp"
 
 using namespace de::perceive;
@@ -25,25 +24,6 @@ void CPerceive_Facade::sendObservations(const std::string& target_party_id, cons
     #endif
 
     m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_AI_OBSERVATIONS, true);
-}
-
-void CPerceive_Facade::sendTrackingClassesList(const std::string& target_party_id)
-{
-    const std::vector<std::string> class_names = de::perceive::CPerceive_Main::getInstance().getTrackingObjectsList();
-    
-    Json_de json_class_names = Json_de::array();
-    
-    for (const auto& element : class_names) {
-        json_class_names.push_back(element);
-    }
-
-    Json_de message =
-    {
-        {"a", TrackingTarget_STATUS_AI_Recognition_CLASS_LIST},
-        {"c", json_class_names}
-    };
-
-    m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_AI_Recognition_STATUS, false);
 }
 
 void CPerceive_Facade::sendTrackingTargetStatus(const std::string& target_party_id, const int status) const

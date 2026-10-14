@@ -4,7 +4,6 @@
 #include "../helpers/json_nlohmann.hpp"
 #include "../de_common/de_databus/de_message_parser_base.hpp"
 #include "perceive_main.hpp"
-#include "perceive_facade.hpp"
 
 using Json_de = nlohmann::json;
 
@@ -17,8 +16,7 @@ class CPerceive_Parser : public de::comm::CAndruavMessageParserBase
 {
 public:
     CPerceive_Parser()
-        : m_tracker_main(CPerceive_Main::getInstance()),
-          m_tracker_facade(CPerceive_Facade::getInstance())
+        : m_tracker_main(CPerceive_Main::getInstance())
     {
     }
 
@@ -41,7 +39,6 @@ protected:
 
 private:
     CPerceive_Main& m_tracker_main;
-    CPerceive_Facade& m_tracker_facade;
 };
 
 }

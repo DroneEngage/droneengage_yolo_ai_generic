@@ -4,7 +4,6 @@
 #include "../helpers/json_nlohmann.hpp"
 #include "../de_common/de_databus/de_message_parser_base.hpp"
 #include "yolo_generic_rknn_main.hpp"
-#include "yolo_generic_rknn_facade.hpp"
 
 using Json_de = nlohmann::json;
 
@@ -17,8 +16,7 @@ class CYOLOGenericRKNN_Parser : public de::comm::CAndruavMessageParserBase
 {
 public:
     CYOLOGenericRKNN_Parser()
-        : m_tracker_main(CYOLOGenericRKNN_Main::getInstance()),
-          m_tracker_facade(CYOLOGenericRKNN_Facade::getInstance())
+        : m_tracker_main(CYOLOGenericRKNN_Main::getInstance())
     {
     }
 
@@ -41,7 +39,6 @@ protected:
 
 private:
     CYOLOGenericRKNN_Main& m_tracker_main;
-    CYOLOGenericRKNN_Facade& m_tracker_facade;
 };
 
 }

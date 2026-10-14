@@ -54,14 +54,6 @@ void CPerceive_Parser::parseCommand(Json_de& andruav_message, const char* full_m
                 }
                 break;
 
-                case TrackingTarget_ACTION_AI_Recognition_CLASS_LIST:
-                {
-                    #ifdef DEBUG
-                    std::cout << "TrackingTarget_ACTION_AI_Recognition_CLASS_LIST" << std::endl;
-                    #endif
-                    m_tracker_facade.sendTrackingClassesList(std::string(""));
-                }
-                break;
             }
         }
         break;

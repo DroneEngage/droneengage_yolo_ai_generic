@@ -3,7 +3,9 @@
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
+#include "../version.hpp"
 #include "perceive_main.hpp"
+#include "perceive_capabilities.hpp"
 #include "video.hpp"
 #include "backends/onnx/onnx_backend_factory.hpp"
 
@@ -133,6 +135,7 @@ bool CPerceive_Main::init()
     }
 
     const std::string backend_name = jsonConfig["backend"].get<std::string>();
+    m_backend_name = backend_name;
 
     de::perceive::BackendConfig backend_config;
     backend_config.source_video_device = source_video_device;
@@ -152,6 +155,17 @@ bool CPerceive_Main::init()
     if (jsonConfig.contains("cam_id") && jsonConfig["cam_id"].is_string() && !jsonConfig["cam_id"].get<std::string>().empty())
     {
         backend_config.cam_id = jsonConfig["cam_id"].get<std::string>();
+    }
+    m_cam_id = backend_config.cam_id;
+
+    // optional camera geometry/throughput for the perceive capability advert; 0 = unknown
+    if (jsonConfig.contains("fps") && jsonConfig["fps"].is_number())
+    {
+        m_perceive_fps = jsonConfig["fps"].get<double>();
+    }
+    if (jsonConfig.contains("hfov") && jsonConfig["hfov"].is_number())
+    {
+        m_perceive_hfov = jsonConfig["hfov"].get<double>();
     }
 
     if (jsonConfig.contains("advanced_tracking"))
@@ -329,4 +343,45 @@ void CPerceive_Main::enableTracking()
         std::string(""),
         m_ai_tracker_status
     );
+}
+
+/**
+ * Registers the "perceive" capability advert {cam_id, backend, classes[],
+ * fps, hfov} — the de.cap/1 replacement for the dropped 1077 class list —
+ * and publishes the same record as live state. Called from initDEModule
+ * after defineModule, before registration, so the advert hash rides the ID.
+ */
+void CPerceive_Main::setupCapabilities()
+{
+    const Json_de advert = de::perceive::buildPerceiveAdvert(
+        "de_perceive",
+        version_string,
+        m_backend_name,
+        m_cam_id,
+        m_class_names,
+        m_perceive_fps,
+        m_perceive_hfov);
+
+    if (!m_facade.setCapabilities({advert.dump()}))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                  << "capability advert rejected for ns perceive"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return;
+    }
+
+    publishPerceiveState();
+}
+
+void CPerceive_Main::publishPerceiveState()
+{
+    m_facade.publishState(
+        "perceive",
+        de::perceive::perceiveStatePayload(
+            m_cam_id,
+            m_backend_name,
+            m_class_names,
+            m_perceive_fps,
+            m_perceive_hfov),
+        true);
 }

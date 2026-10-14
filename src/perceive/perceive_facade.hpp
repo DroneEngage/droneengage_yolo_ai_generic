@@ -32,7 +32,6 @@ private:
 
 public:
     void sendObservations(const std::string& target_party_id, const de::ai::ObservationFrame& frame) const;
-    void sendTrackingClassesList(const std::string& target_party_id);
     void sendTrackingTargetStatus(const std::string& target_party_id, const int status) const;
     void sendCameraOverlayDetections(const std::string& target_party_id, const Json_de overlay_detections) const;
     void sendCameraOverlayRemove(const std::string& target_party_id) const;

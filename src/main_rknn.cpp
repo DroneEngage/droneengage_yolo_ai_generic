@@ -24,9 +24,7 @@ std::string localConfigName = "de_yolo_ai_generic.config.local";
 
 using Json_de = nlohmann::json;
 
-#define MESSAGE_FILTER {TYPE_AndruavMessage_AI_Recognition_ACTION,\
-                        TYPE_AndruavMessage_AI_Recognition_STATUS\
-                        }
+#define MESSAGE_FILTER {TYPE_AndruavMessage_AI_Recognition_ACTION}
 
 std::time_t instance_time_stamp;
 

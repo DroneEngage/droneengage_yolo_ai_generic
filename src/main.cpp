@@ -24,9 +24,7 @@ std::string localConfigName = "de_perceive.config.local";
 
 using Json_de = nlohmann::json;
 
-#define MESSAGE_FILTER {TYPE_AndruavMessage_AI_Recognition_ACTION,\
-                        TYPE_AndruavMessage_AI_Recognition_STATUS\
-                        }
+#define MESSAGE_FILTER {TYPE_AndruavMessage_AI_Recognition_ACTION}
 
 std::time_t instance_time_stamp;
 
@@ -178,6 +176,8 @@ void initDEModule(int argc, char* argv[])
     cModule.addModuleFeatures(MODULE_FEATURE_AI_RECOGNITION);
     cModule.setHardware(hardware_serial, ENUM_HARDWARE_TYPE::HARDWARE_TYPE_CPU);
     cModule.setMessageOnReceive(&onReceive);
+
+    cPerceive_Main.setupCapabilities();
 
     // 0 = auto-detect: CModule::init() picks 8192 for localhost, 1472 for remote.
     int udp_chunk_size = 0;

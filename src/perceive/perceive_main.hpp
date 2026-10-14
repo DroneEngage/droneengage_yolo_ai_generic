@@ -46,6 +46,7 @@ public:
 public:
     bool init();
     bool uninit();
+    void setupCapabilities();
 
 public:
     void startTrackingObjects(const Json_de& allowed_class_indices);
@@ -59,11 +60,8 @@ public:
     void onOverlayDetections(const Json_de overlay_detections) override;
     void onOverlayRemove() override;
 
-public:
-    inline const std::vector<std::string> getTrackingObjectsList()
-    {
-        return m_class_names;
-    }
+private:
+    void publishPerceiveState();
 
 private:
     bool m_exit_thread = true;
@@ -71,6 +69,10 @@ private:
 
     std::thread m_threadDetectorID;
     std::vector<std::string> m_class_names;
+    std::string m_cam_id;
+    std::string m_backend_name;
+    double m_perceive_fps = 0.0;
+    double m_perceive_hfov = 0.0;
 
     de::perceive::IPerceiveBackend* m_backend = nullptr;
     de::perceive::CTrackingSink m_tracking_sink{this};
