@@ -134,8 +134,7 @@ GCS/Controller → YOLO Module
 ### Continuous Detection Flow
 ```
 YOLO Module → GCS/Controller
-├── TargetLocation (1078) - "t" field: All detected objects
-└── TargetLocation (1078) - "b" field: Best/targeted object
+└── OBSERVATIONS (6546) - "obs" field: confirmed detections for the processed frame
 ```
 
 ---
@@ -148,8 +147,7 @@ YOLO Module → GCS/Controller
 - **Remote Execute**: `cmd: <command_id>` format
 
 ### Facade Debug Messages
-- **All Targets**: `onBestObject >> <json_data>` - All detected objects
-- **Best Target**: `onBestObject >> <json_data>` - Best/targeted object
+- **Observations**: `obs >> <json_data>` - Observation frame sent for the processed frame
 - **Status Updates**: `TrackingStatus:<status>` - Status changes
 
 ---
@@ -162,7 +160,7 @@ YOLO Module → GCS/Controller
 ```cpp
 #define TYPE_AndruavMessage_AI_Recognition_ACTION               1076
 #define TYPE_AndruavMessage_AI_Recognition_STATUS               1077
-#define TYPE_AndruavMessage_AI_Recognition_TargetLocation       1078
+#define TYPE_AndruavMessage_AI_OBSERVATIONS                   6546
 #define TYPE_AndruavMessage_RemoteExecute                       1005
 ```
 
