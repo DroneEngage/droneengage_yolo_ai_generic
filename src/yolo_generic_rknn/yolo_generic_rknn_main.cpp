@@ -3,6 +3,7 @@
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
+#include "../de_common/helpers/overlay_target.hpp"
 #include "yolo_generic_rknn_main.hpp"
 #include "../perceive/video.hpp"
 
@@ -56,6 +57,17 @@ bool CYOLOGenericRKNN_Main::init()
         }
 
         output_video_device = jsonConfig["output_video_device"].get<std::string>();
+    }
+
+    // which camera stream this module's overlays belong on (CA-0027):
+    // camera identity keys are config top-level, so the whole config object
+    // is passed; "" keeps the legacy draw-on-all-cameras behaviour
+    m_overlay_target = de::camera::resolveOverlayTarget(jsonConfig);
+    if (!m_overlay_target.empty())
+    {
+        std::cout << _LOG_CONSOLE_BOLD_TEXT
+                  << "Overlay target t:" << _INFO_CONSOLE_BOLD_TEXT
+                  << m_overlay_target << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
 
     if (!validateField(jsonConfig, "model_path", nlohmann::json::value_t::string))

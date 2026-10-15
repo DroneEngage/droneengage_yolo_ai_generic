@@ -27,6 +27,11 @@
     "source_video_device_name"    : "DE-TRK",
     "output_video_device_name"    : "DE-AI",
 
+    // Camera the frames come from; sent as the overlay target "t" so de_camera
+    // draws this module's boxes only on that camera.
+    // optional, default: source_video_device_name, else source_video_device
+    //"cam_id": "DE-TRK",
+
     // AI-MODEL
     "model_path": "yolo26n.rknn",
     "class_names" : [

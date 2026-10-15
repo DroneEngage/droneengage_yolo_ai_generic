@@ -58,12 +58,21 @@ public:
     void onCameraOverlayDetections(const Json_de overlay_detections) override;
     void onCameraOverlayRemove() override;
 
+public:
+    // resolved at config load (CA-0027): the CAMERA_OVERLAY_ACTION
+    // target `t`; "" = legacy draw-on-all-cameras
+    inline const std::string& getOverlayTarget() const
+    {
+        return m_overlay_target;
+    }
+
 private:
     bool m_exit_thread = true;
     int m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_DISABLED;
 
     std::thread m_threadDetectorID;
     std::vector<std::string> m_class_names;
+    std::string m_overlay_target;
 
     de::yolo_generic_rknn::CYOLOGenericRKNN_Facade& m_trackerFacade = de::yolo_generic_rknn::CYOLOGenericRKNN_Facade::getInstance();
 };

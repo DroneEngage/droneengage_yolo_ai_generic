@@ -2,9 +2,20 @@
 
 #include "../helpers/colors.hpp"
 #include "yolo_generic_rknn_facade.hpp"
+#include "yolo_generic_rknn_main.hpp"
 #include "../de_common/de_databus/messages.hpp"
 
 using namespace de::yolo_generic_rknn;
+
+void CYOLOGenericRKNN_Facade::applyOverlayTarget(Json_de& message) const
+{
+    const std::string& overlay_target =
+        de::yolo_generic_rknn::CYOLOGenericRKNN_Main::getInstance().getOverlayTarget();
+    if (!overlay_target.empty())
+    {
+        message["t"] = overlay_target;
+    }
+}
 
 void CYOLOGenericRKNN_Facade::sendTrackingTargetsLocation(const std::string& target_party_id, const Json_de targets_location) const
 {
@@ -108,6 +119,7 @@ void CYOLOGenericRKNN_Facade::sendCameraOverlayDetections(const std::string& tar
     if (slot > 0)
     {
         Json_de message = {{"a", CAMERA_OVERLAY_ACTION_SET_SHAPE}, {"s", shapes}};
+        applyOverlayTarget(message);
         m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
     }
 
@@ -121,6 +133,7 @@ void CYOLOGenericRKNN_Facade::sendCameraOverlayDetections(const std::string& tar
             ids.push_back(YOLOGENERIC_OVERLAY_TEXT_ID_BASE + (uint32_t)i);
         }
         Json_de message = {{"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE}, {"i", ids}};
+        applyOverlayTarget(message);
         m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
     }
 
@@ -150,6 +163,7 @@ void CYOLOGenericRKNN_Facade::sendCameraOverlayRemove(const std::string& target_
     m_overlay_drawn_count = 0;
 
     Json_de message = {{"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE}, {"i", ids}};
+    applyOverlayTarget(message);
     m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
 
 #ifdef DEBUG_OVERLAY_MSG

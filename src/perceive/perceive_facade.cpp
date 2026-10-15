@@ -3,9 +3,20 @@
 
 #include "../helpers/colors.hpp"
 #include "perceive_facade.hpp"
+#include "perceive_main.hpp"
 #include "../de_common/de_databus/messages.hpp"
 
 using namespace de::perceive;
+
+void CPerceive_Facade::applyOverlayTarget(Json_de& message) const
+{
+    const std::string& overlay_target =
+        de::perceive::CPerceive_Main::getInstance().getOverlayTarget();
+    if (!overlay_target.empty())
+    {
+        message["t"] = overlay_target;
+    }
+}
 
 void CPerceive_Facade::sendObservations(const std::string& target_party_id, const de::ai::ObservationFrame& frame) const
 {
@@ -112,6 +123,7 @@ void CPerceive_Facade::sendCameraOverlayDetections(const std::string& target_par
     if (slot > 0)
     {
         Json_de message = {{"a", CAMERA_OVERLAY_ACTION_SET_SHAPE}, {"s", shapes}};
+        applyOverlayTarget(message);
         m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
     }
 
@@ -125,6 +137,7 @@ void CPerceive_Facade::sendCameraOverlayDetections(const std::string& target_par
             ids.push_back(PERCEIVE_OVERLAY_TEXT_ID_BASE + (uint32_t)i);
         }
         Json_de message = {{"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE}, {"i", ids}};
+        applyOverlayTarget(message);
         m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
     }
 
@@ -154,6 +167,7 @@ void CPerceive_Facade::sendCameraOverlayRemove(const std::string& target_party_i
     m_overlay_drawn_count = 0;
 
     Json_de message = {{"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE}, {"i", ids}};
+    applyOverlayTarget(message);
     m_module.sendJMSG(target_party_id, message, TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
 
 #ifdef DEBUG_OVERLAY_MSG

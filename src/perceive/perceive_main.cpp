@@ -3,6 +3,7 @@
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
+#include "../de_common/helpers/overlay_target.hpp"
 #include "../version.hpp"
 #include "perceive_main.hpp"
 #include "perceive_capabilities.hpp"
@@ -210,6 +211,18 @@ bool CPerceive_Main::init()
         backend_config.cam_id = backend_name;
     }
     m_cam_id = backend_config.cam_id;
+
+    // which camera stream this module's overlays belong on (CA-0027):
+    // cam_id is config top-level and already stamped on observations, so the
+    // whole config object is passed; "" keeps the legacy draw-on-all-cameras
+    // behaviour
+    m_overlay_target = de::camera::resolveOverlayTarget(jsonConfig);
+    if (!m_overlay_target.empty())
+    {
+        std::cout << _LOG_CONSOLE_BOLD_TEXT
+                  << "Overlay target t:" << _INFO_CONSOLE_BOLD_TEXT
+                  << m_overlay_target << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
 
     if (jsonConfig.contains("external_ai_feed_port") && jsonConfig["external_ai_feed_port"].is_number_unsigned())
     {
