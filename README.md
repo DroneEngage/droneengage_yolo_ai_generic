@@ -95,6 +95,39 @@ Key configuration fields include:
 
 JSON config files in this project intentionally use C-style comments.
 
+## Exporting RKNN models
+
+`tools/rknn_export/` rebuilds the `.rknn` models from the ONNX files in
+`models/` in one step. Run it on an x86 host (RKNN Toolkit 2 is a Python
+package and does not run on the board); only the resulting `.rknn` files
+go to the RK3588.
+
+```bash
+python3 -m venv /tmp/rknn-venv && /tmp/rknn-venv/bin/pip install -r tools/rknn_export/requirements.txt
+/tmp/rknn-venv/bin/python tools/rknn_export/export_rknn.py
+```
+
+This regenerates `models/yolo11n.rknn` and `models/yolo26n.rknn` (full
+detection head, fp16 — verified output `[1,84,8400]` on RK3588).
+
+Notes:
+- `yolo11n.onnx` already ends in the `[1,84,8400]` fused head and converts
+  directly.
+- `yolo26n.onnx` ends in a post-NMS `[1,300,6]` decoder; the export script
+  cuts the graph at `/model.23/Concat_3_output_0` and appends an
+  `xyxy -> cxcywh` transform so the `.rknn` output matches the backend's
+  expected `cx,cy,w,h + 80 classes` layout.
+- `--int8` (with a calibration image dir) is supported by the script, but
+  int8 quantizing the *fused* `[1,84,8400]` head is known to collapse the
+  class-probability channels to zero (box channels span 0..640, class
+  channels 0..1 — one shared scale cannot cover both). A working int8
+  export must quantize the box and class branches separately; until that
+  is implemented the committed models are fp16.
+- A `.rknn` whose output has fewer than 5 channels (e.g. `[1,4,8400]`
+  boxes-only, or `[1,8400]` ReduceMax) is a truncated export: the backend
+  logs "Truncated RKNN export" and produces no detections. Re-export
+  rather than trying to use it.
+
 ## Message Compatibility
 
 Message structures and behavior are aligned with DroneEngage AI recognition protocol expectations and are maintained for compatibility with the RPI HAILO implementation path.

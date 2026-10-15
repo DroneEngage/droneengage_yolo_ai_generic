@@ -1,0 +1,4 @@
+# Pinned toolchain for tools/rknn_export/export_rknn.py (CA-0034).
+# Versions match what produced the verified exports; bump deliberately.
+rknn-toolkit2==2.3.2
+onnx==1.20.1

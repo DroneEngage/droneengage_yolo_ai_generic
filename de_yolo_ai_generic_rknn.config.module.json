@@ -50,10 +50,10 @@
     //"cam_id": "DE-TRK",
 
     // AI-MODEL
-    // NOTE: "yolo26n.rknn" is a truncated export (single ReduceMax output,
-    // no box/class channels) — use a full-head export such as
-    // "yolo26n_manual.rknn" ([1,84,8400]) or a yolo11n/yolov5 .rknn.
-    "model_path": "yolo26n_manual.rknn",
+    // "yolo26n.rknn" is rebuilt by tools/rknn_export/export_rknn.py with the
+    // full detection head ([1,84,8400]). "yolo11n.rknn", "yolo26n_manual.rknn"
+    // and the yolov5 .rknn files work too.
+    "model_path": "yolo26n.rknn",
     "class_names" : [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
     "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",

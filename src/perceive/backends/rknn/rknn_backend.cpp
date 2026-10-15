@@ -1047,6 +1047,19 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
             }
             else
             {
+                // Neither axis can carry box + class channels (e.g.
+                // [1,4,8400] = boxes only, class scores cut off) — the
+                // model is a truncated export and can never produce a
+                // detection.
+                if (!m_warned_unsupported_layout)
+                {
+                    std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                              << "Truncated RKNN export: output has fewer than 5 channels "
+                                 "(missing box or class data). Re-export the model with "
+                                 "the full detection head."
+                              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    m_warned_unsupported_layout = true;
+                }
                 continue;
             }
         }
