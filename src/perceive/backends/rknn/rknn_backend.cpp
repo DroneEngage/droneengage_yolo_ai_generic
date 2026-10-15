@@ -401,6 +401,7 @@ bool CRknnBackend::infer(const cv::Mat& frame, std::vector<Json_de>& detections)
     m_avg_inference_time = (m_avg_inference_time * (m_inference_count - 1) + m_inference_time.count()) / m_inference_count;
 
     // Output inference time
+    #ifdef DDEBUG
     std::cout << _INFO_CONSOLE_TEXT << "NN Inference Time: "
               << _LOG_CONSOLE_BOLD_TEXT << m_inference_time.count() << " ms"
               << _NORMAL_CONSOLE_TEXT_ << " | Average: "
@@ -408,6 +409,7 @@ bool CRknnBackend::infer(const cv::Mat& frame, std::vector<Json_de>& detections)
               << _NORMAL_CONSOLE_TEXT_ << " | Count: "
               << _LOG_CONSOLE_BOLD_TEXT << m_inference_count
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    #endif
 
     ret = rknn_outputs_get(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data(), nullptr);
     if (ret < 0)
@@ -736,6 +738,16 @@ bool CRknnBackend::initRKNNRuntime()
         }
         m_output_attrs[i] = attr;
 
+        // Log tensor format for debugging
+        std::cout << _INFO_CONSOLE_TEXT << "Output tensor " << i
+                  << ": dims=" << attr.n_dims;
+        for (uint32_t d = 0; d < attr.n_dims; ++d)
+        {
+            std::cout << "[" << attr.dims[d] << "]";
+        }
+        std::cout << " type=" << attr.type << " n_elems=" << attr.n_elems
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
         rknn_output& out = m_rknn_outputs[i];
         std::memset(&out, 0, sizeof(out));
         out.want_float = (attr.type == RKNN_TENSOR_INT8 || attr.type == RKNN_TENSOR_UINT8) ? 0 : 1;
@@ -787,30 +799,24 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
             continue;
         }
 
-        // Log tensor format for debugging
-        std::cout << _INFO_CONSOLE_TEXT << "Output tensor " << out_idx
-                  << ": dims=" << attr.n_dims;
-        for (uint32_t d = 0; d < attr.n_dims; ++d)
-        {
-            std::cout << "[" << attr.dims[d] << "]";
-        }
-        std::cout << " type=" << attr.type << " n_elems=" << attr.n_elems
-                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
-
         // Detect YOLOv5 from model name or output characteristics
         bool is_yolov5 = false;
         if (m_model_path.find("yolo5") != std::string::npos ||
             m_model_path.find("yolov5") != std::string::npos)
         {
             is_yolov5 = true;
+            #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT << "Detected YOLOv5 model from name: " << m_model_path
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            #endif
         }
         else if (attr.n_dims == 2 && attr.dims[0] == 1 && attr.dims[1] == 25200)
         {
             is_yolov5 = true;
+            #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT << "Detected YOLOv5 model from output shape [1,25200]"
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            #endif
         }
 
         const float scale = attr.scale;
@@ -896,9 +902,11 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
 
             int accepted_from_tensor = 0;
 
+            #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT << "Processing YOLOv5 grid [" << grid_h << "x" << grid_w
                       << "] with " << num_anchors << " anchors"
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            #endif
 
             for (int anchor = 0; anchor < num_anchors; ++anchor)
             {
@@ -981,10 +989,12 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                 }
             }
 
+            #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT
                       << "YOLOv5 grid [" << grid_h << "x" << grid_w << "] accepted boxes=" << accepted_from_tensor
                       << " stride=(" << stride_x << "," << stride_y << ")"
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            #endif
             continue;
         }
         else if (attr.n_dims == 3)
@@ -1069,8 +1079,10 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
             // YOLOv5 format: [1, 25200] with 85 channels per detection (normalized coordinates)
             // Or flattened: [1, 2142000] where 25200 * 85 = 2142000
             const int num_detections = (attr.dims[1] == 25200) ? 25200 : (attr.dims[1] / 85);
+            #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT << "Processing YOLOv5 with " << num_detections << " detections"
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            #endif
             const int attr_total_values = static_cast<int>(attr.n_elems);
             const int element_size = is_float_output ? static_cast<int>(sizeof(float)) : static_cast<int>(sizeof(uint8_t));
             const int buffer_total_values = element_size > 0
@@ -1100,9 +1112,11 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
             }
 
             const int channels_per_detection = total_values / num_detections;
+            #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT << "YOLOv5: " << num_detections << " detections, "
                       << channels_per_detection << " channels per detection"
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            #endif
 
             auto sigmoid_flat = [](float x) -> float
             {
@@ -1200,9 +1214,11 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                 class_ids.push_back(best_class);
             }
 
+            #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT << "YOLOv5 flattened accepted boxes=" << accepted_flat
                       << " out_of=" << num_detections
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            #endif
             continue;
         }
         else if (attr.n_dims == 2 && attr.dims[0] == 1 && attr.dims[1] == 8400)
