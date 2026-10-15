@@ -1,3 +1,18 @@
+/***************************************************************************************
+ *
+ * de_perceive backend "rknn" (CA-0007): ported from the standalone
+ * yolo_generic_rknn app (src/yolo_generic_rknn/yolo_generic_rknn_detector.cpp).
+ *
+ * Compiled only when PERCEIVE_BACKEND_RKNN is defined (RKNN SDK present).
+ * Difference from the original: instead of the onTrack/best-object facade
+ * sends this backend publishes EVERY detection of the frame as an
+ * ObservationFrame to the sink (obs contract); the track stage downstream
+ * confirms tracks and stamps "trk".
+ *
+ ***************************************************************************************/
+
+#ifdef PERCEIVE_BACKEND_RKNN
+
 #include <iostream>
 #include <sstream>
 #include <algorithm>
@@ -7,13 +22,15 @@
 #include <cstdlib>
 #include <thread>
 #include <chrono>
-#include "../helpers/colors.hpp"
-#include "../de_common/de_databus/messages.hpp"
-#include "yolo_generic_rknn_detector.hpp"
+#include <cmath>
+#include "../../../helpers/colors.hpp"
+#include "../../../de_common/helpers/helpers.hpp"
+#include "../../../de_common/de_databus/messages.hpp"
+#include "rknn_backend.hpp"
 
-using namespace de::yolo_generic_rknn;
+using namespace de::perceive::rknn;
 
-CYOLOGenericRKNNDetector::~CYOLOGenericRKNNDetector()
+CRknnBackend::~CRknnBackend()
 {
     if (!m_exit_thread)
     {
@@ -21,22 +38,28 @@ CYOLOGenericRKNNDetector::~CYOLOGenericRKNNDetector()
     }
 }
 
-bool CYOLOGenericRKNNDetector::init(const std::string& cam_path,
-                                    const std::string& model_path,
-                                    const std::string& virtual_device_path,
-                                    std::vector<std::string>& classNames,
-                                    CCallBack_YOLOGenericRKNN* callback)
+bool CRknnBackend::initModel(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
 {
-    m_source_video_device = cam_path;
-    m_model_path = model_path;
-    m_output_video_device = virtual_device_path;
-    m_class_names = classNames;
-    m_callback = callback;
+    m_config = config;
+    m_sink = sink;
+    m_source_video_device = config.source_video_device;
+    m_model_path = config.model_path;
+    m_output_video_device = config.output_video_device;
+    m_class_names = config.class_names;
+    m_frame_stride = config.frame_stride <= 0 ? 1 : config.frame_stride;
+    m_overlay_frames_between_updates = config.overlay_frames_between_updates <= 0 ? 1 : config.overlay_frames_between_updates;
+    m_de_camera_draw = config.de_camera_draw;
     m_exit_thread = false;
+    m_is_detection_active = false;
+    m_object_found = false;
+    m_overlay_shapes_drawn = false;
+    m_track_process_counter = 0;
+    m_overlay_counter = 0;
+    m_allowed_class_indices.clear();
 
-    auto read_env_flag = [](const char* name) -> bool
+    auto read_env_flag = [](const char* env_name) -> bool
     {
-        const char* value = std::getenv(name);
+        const char* value = std::getenv(env_name);
         if (value == nullptr)
         {
             return false;
@@ -74,15 +97,32 @@ bool CYOLOGenericRKNNDetector::init(const std::string& cam_path,
               << " writer_off=" << (m_benchmark_disable_writer ? "1" : "0")
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-#ifdef RKNN_RUNTIME_AVAILABLE
     m_rknn_ready = false;
     m_rknn_ctx = 0;
     m_rknn_outputs.clear();
     m_warned_unsupported_layout = false;
-#endif
 
     std::cout << _INFO_CONSOLE_TEXT << "Initializing RKNN detector with model: "
               << _LOG_CONSOLE_BOLD_TEXT << m_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    if (!initRKNNRuntime())
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize RKNN runtime from model: "
+                  << m_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "RKNN runtime initialized." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    return true;
+}
+
+bool CRknnBackend::init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
+{
+    if (!initModel(config, sink))
+    {
+        return false;
+    }
 
     m_video_capture.open(m_source_video_device, cv::CAP_V4L2);
     if (!m_video_capture.isOpened())
@@ -141,28 +181,14 @@ bool CYOLOGenericRKNNDetector::init(const std::string& cam_path,
         return false;
     }
 
-#ifdef RKNN_RUNTIME_AVAILABLE
-    if (!initRKNNRuntime())
-    {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to initialize RKNN runtime from model: "
-                  << m_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        return false;
-    }
-
-    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "RKNN runtime support detected at build-time." << _NORMAL_CONSOLE_TEXT_ << std::endl;
-#else
-    std::cout << _INFO_CONSOLE_TEXT << "RKNN runtime not linked. Running in skeleton passthrough mode." << _NORMAL_CONSOLE_TEXT_ << std::endl;
-#endif
-
     return true;
 }
 
-bool CYOLOGenericRKNNDetector::uninit()
+bool CRknnBackend::uninit()
 {
     m_exit_thread = true;
     m_is_detection_active = false;
 
-#ifdef RKNN_RUNTIME_AVAILABLE
     if (m_rknn_ctx != 0)
     {
         rknn_destroy(m_rknn_ctx);
@@ -171,7 +197,6 @@ bool CYOLOGenericRKNNDetector::uninit()
     }
     m_rknn_outputs.clear();
     m_warned_unsupported_layout = false;
-#endif
 
     if (m_video_capture.isOpened())
     {
@@ -186,7 +211,7 @@ bool CYOLOGenericRKNNDetector::uninit()
     return true;
 }
 
-int CYOLOGenericRKNNDetector::run()
+int CRknnBackend::run()
 {
     cv::Mat frame;
 
@@ -204,13 +229,15 @@ int CYOLOGenericRKNNDetector::run()
             continue;
         }
 
+        const uint64_t tm_capture = get_time_usec_monotonic();
+
         if (m_is_detection_active)
         {
             m_track_process_counter++;
-            if (m_track_process_counter >= m_frame_to_skip_between_track_process)
+            if (m_track_process_counter >= m_frame_stride)
             {
                 m_track_process_counter = 0;
-                processFrame(frame);
+                processFrame(frame, tm_capture);
             }
             else if (!m_benchmark_disable_writer && m_video_writer.isOpened())
             {
@@ -226,79 +253,55 @@ int CYOLOGenericRKNNDetector::run()
     return 0;
 }
 
-void CYOLOGenericRKNNDetector::detect()
+void CRknnBackend::detect()
 {
     m_is_detection_active = true;
     m_track_process_counter = 0;
-    m_message_counter = 0;
+    m_overlay_counter = 0;
 
-    if (m_callback != nullptr)
+    if (m_sink != nullptr)
     {
-        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_ENABLED);
+        m_sink->onDetectionStatus(TrackingTarget_STATUS_AI_Recognition_ENABLED);
     }
 }
 
-void CYOLOGenericRKNNDetector::pause()
+void CRknnBackend::pause()
 {
     m_is_detection_active = false;
     m_track_process_counter = 0;
-    m_message_counter = 0;
+    m_overlay_counter = 0;
+    m_object_found = false;
     clearCameraOverlayShapes();
 
-    if (m_callback != nullptr)
+    if (m_sink != nullptr)
     {
-        m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DISABLED);
+        m_sink->onDetectionStatus(TrackingTarget_STATUS_AI_Recognition_DISABLED);
     }
 }
 
-void CYOLOGenericRKNNDetector::stop()
+void CRknnBackend::stop()
 {
     m_is_detection_active = false;
     m_exit_thread = true;
     clearCameraOverlayShapes();
 }
 
-void CYOLOGenericRKNNDetector::setCameraDraw(const bool de_camera_draw)
+void CRknnBackend::clearCameraOverlayShapes()
 {
-    if (!de_camera_draw)
+    if (m_overlay_shapes_drawn && m_sink != nullptr)
     {
-        clearCameraOverlayShapes();
-    }
-    m_de_camera_draw = de_camera_draw;
-}
-
-void CYOLOGenericRKNNDetector::clearCameraOverlayShapes()
-{
-    if (m_overlay_shapes_drawn && m_callback != nullptr)
-    {
-        m_callback->onCameraOverlayRemove();
+        m_sink->onOverlayRemove();
     }
     m_overlay_shapes_drawn = false;
 }
 
 /**
  * Maps raw detections to the overlay payload consumed by the facade:
- * {x,y,w,h normalized [0..1], label, best}. The best entry is the highest
- * confidence detection, matching drawDetections().
+ * {x,y,w,h normalized [0..1], label}.
  */
-Json_de CYOLOGenericRKNNDetector::buildOverlayDetections(const std::vector<Json_de>& detections) const
+Json_de CRknnBackend::buildOverlayDetections(const std::vector<Json_de>& detections) const
 {
     Json_de overlay_detections = Json_de::array();
-
-    const Json_de* best_detection = nullptr;
-    float best_confidence = -1.0f;
-    for (const auto& detection : detections)
-    {
-        if (detection.contains("confidence"))
-        {
-            const float conf = detection["confidence"].get<float>();
-            if (conf > best_confidence)
-            {
-                best_confidence = conf;
-                best_detection = &detection;
-            }
-        }
-    }
 
     for (const auto& detection : detections)
     {
@@ -312,8 +315,7 @@ Json_de CYOLOGenericRKNNDetector::buildOverlayDetections(const std::vector<Json_
             {"x", detection["x"]},
             {"y", detection["y"]},
             {"w", detection["w"]},
-            {"h", detection["h"]},
-            {"best", (best_detection != nullptr && &detection == best_detection)}
+            {"h", detection["h"]}
         };
 
         if (detection.contains("class_name") && detection.contains("confidence"))
@@ -329,7 +331,7 @@ Json_de CYOLOGenericRKNNDetector::buildOverlayDetections(const std::vector<Json_
     return overlay_detections;
 }
 
-void CYOLOGenericRKNNDetector::loadAllowedClassIndices(const Json_de& json_array)
+void CRknnBackend::loadAllowedClassIndices(const Json_de& json_array)
 {
     m_allowed_class_indices.clear();
 
@@ -347,107 +349,126 @@ void CYOLOGenericRKNNDetector::loadAllowedClassIndices(const Json_de& json_array
     }
 }
 
-void CYOLOGenericRKNNDetector::setAdvancedTrackingParameters(const int frames_to_skip_between_messages,
-                                                             const int frame_to_skip_between_track_process)
+/**
+ * Runs the model on one frame and returns every detection above the
+ * confidence threshold after NMS. Returns false when inference could not run.
+ */
+bool CRknnBackend::infer(const cv::Mat& frame, std::vector<Json_de>& detections)
 {
-    m_frames_to_skip_between_messages = std::max(1, frames_to_skip_between_messages);
-    m_frame_to_skip_between_track_process = std::max(1, frame_to_skip_between_track_process);
+    if (!m_rknn_ready)
+    {
+        return false;
+    }
+
+    const cv::Mat* input_bgr = &frame;
+    if (frame.cols != m_input_width || frame.rows != m_input_height)
+    {
+        cv::resize(frame, m_rknn_resized_frame, cv::Size(m_input_width, m_input_height), 0.0, 0.0, cv::INTER_LINEAR);
+        input_bgr = &m_rknn_resized_frame;
+    }
+
+    cv::cvtColor(*input_bgr, m_rknn_rgb_frame, cv::COLOR_BGR2RGB);
+
+    rknn_input input = {};
+    input.index = 0;
+    input.type = RKNN_TENSOR_UINT8;
+    input.size = static_cast<uint32_t>(m_rknn_rgb_frame.total() * m_rknn_rgb_frame.elemSize());
+    input.fmt = RKNN_TENSOR_NHWC;
+    input.pass_through = 0;
+    input.buf = m_rknn_rgb_frame.data;
+
+    int ret = rknn_inputs_set(m_rknn_ctx, 1, &input);
+    if (ret < 0)
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn_inputs_set failed: " << ret << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+
+    // Start inference timing
+    m_inference_start_time = std::chrono::high_resolution_clock::now();
+
+    ret = rknn_run(m_rknn_ctx, nullptr);
+    if (ret < 0)
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn_run failed: " << ret << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+
+    // End inference timing and calculate duration
+    auto inference_end_time = std::chrono::high_resolution_clock::now();
+    m_inference_time = inference_end_time - m_inference_start_time;
+    m_inference_count++;
+    m_avg_inference_time = (m_avg_inference_time * (m_inference_count - 1) + m_inference_time.count()) / m_inference_count;
+
+    // Output inference time
+    std::cout << _INFO_CONSOLE_TEXT << "NN Inference Time: "
+              << _LOG_CONSOLE_BOLD_TEXT << m_inference_time.count() << " ms"
+              << _NORMAL_CONSOLE_TEXT_ << " | Average: "
+              << _LOG_CONSOLE_BOLD_TEXT << m_avg_inference_time << " ms"
+              << _NORMAL_CONSOLE_TEXT_ << " | Count: "
+              << _LOG_CONSOLE_BOLD_TEXT << m_inference_count
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    ret = rknn_outputs_get(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data(), nullptr);
+    if (ret < 0)
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn_outputs_get failed: " << ret << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        rknn_outputs_release(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data());
+        return false;
+    }
+
+    detections = postprocessOutput(m_rknn_outputs, frame.cols, frame.rows);
+
+    rknn_outputs_release(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data());
+
+    return true;
 }
 
-void CYOLOGenericRKNNDetector::processFrame(cv::Mat& frame)
+bool CRknnBackend::processImage(const cv::Mat& image)
 {
+    if (image.empty())
+    {
+        return false;
+    }
+
     std::vector<Json_de> detections;
-
-#ifdef RKNN_RUNTIME_AVAILABLE
-    if (m_rknn_ready)
+    if (!infer(image, detections))
     {
-        const cv::Mat* input_bgr = &frame;
-        if (frame.cols != m_input_width || frame.rows != m_input_height)
+        return false;
+    }
+
+    publishObservations(detections, image.cols, image.rows, get_time_usec_monotonic());
+    return true;
+}
+
+void CRknnBackend::processFrame(cv::Mat& frame, uint64_t tm_capture)
+{
+    try
+    {
+        std::vector<Json_de> detections;
+        if (infer(frame, detections) && !m_benchmark_npu_only)
         {
-            cv::resize(frame, m_rknn_resized_frame, cv::Size(m_input_width, m_input_height), 0.0, 0.0, cv::INTER_LINEAR);
-            input_bgr = &m_rknn_resized_frame;
+            publishObservations(detections, frame.cols, frame.rows, tm_capture);
+            publishOverlay(detections);
+
+            if (!m_benchmark_disable_draw && !m_de_camera_draw)
+            {
+                drawDetections(frame, detections);
+            }
         }
 
-        cv::cvtColor(*input_bgr, m_rknn_rgb_frame, cv::COLOR_BGR2RGB);
-
-        rknn_input input = {};
-        input.index = 0;
-        input.type = RKNN_TENSOR_UINT8;
-        input.size = static_cast<uint32_t>(m_rknn_rgb_frame.total() * m_rknn_rgb_frame.elemSize());
-        input.fmt = RKNN_TENSOR_NHWC;
-        input.pass_through = 0;
-        input.buf = m_rknn_rgb_frame.data;
-
-        int ret = rknn_inputs_set(m_rknn_ctx, 1, &input);
-        if (ret < 0)
+        if (!m_benchmark_disable_writer && m_video_writer.isOpened())
         {
-            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn_inputs_set failed: " << ret << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        }
-        else
-        {
-            // Start inference timing
-            m_inference_start_time = std::chrono::high_resolution_clock::now();
-            
-            ret = rknn_run(m_rknn_ctx, nullptr);
-            if (ret < 0)
-            {
-                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn_run failed: " << ret << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            }
-            else
-            {
-                // End inference timing and calculate duration
-                auto inference_end_time = std::chrono::high_resolution_clock::now();
-                m_inference_time = inference_end_time - m_inference_start_time;
-                m_inference_count++;
-                m_avg_inference_time = (m_avg_inference_time * (m_inference_count - 1) + m_inference_time.count()) / m_inference_count;
-                
-                // Output inference time
-                std::cout << _INFO_CONSOLE_TEXT << "NN Inference Time: " 
-                          << _LOG_CONSOLE_BOLD_TEXT << m_inference_time.count() << " ms"
-                          << _NORMAL_CONSOLE_TEXT_ << " | Average: " 
-                          << _LOG_CONSOLE_BOLD_TEXT << m_avg_inference_time << " ms"
-                          << _NORMAL_CONSOLE_TEXT_ << " | Count: " 
-                          << _LOG_CONSOLE_BOLD_TEXT << m_inference_count
-                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                
-                ret = rknn_outputs_get(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data(), nullptr);
-                if (ret < 0)
-                {
-                    std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn_outputs_get failed: " << ret << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                }
-                else
-                {
-                    if (!m_benchmark_npu_only)
-                    {
-                        detections = postprocessOutput(m_rknn_outputs, frame.cols, frame.rows);
-
-                        if (!m_benchmark_disable_draw && !m_de_camera_draw)
-                        {
-                            drawDetections(frame, detections);
-                        }
-
-                        if (!m_benchmark_disable_callback)
-                        {
-                            sendDetectionsCallback(detections);
-                        }
-                    }
-                }
-
-                rknn_outputs_release(m_rknn_ctx, m_io_num.n_output, m_rknn_outputs.data());
-            }
+            m_video_writer.write(frame);
         }
     }
-#else
-    (void)detections;
-#endif
-
-    if (!m_benchmark_disable_writer && m_video_writer.isOpened())
+    catch (const std::exception& e)
     {
-        m_video_writer.write(frame);
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Frame processing error: " << e.what() << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
 }
 
-void CYOLOGenericRKNNDetector::drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections)
+void CRknnBackend::drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections)
 {
     const Json_de* best_detection = nullptr;
     float best_confidence = -1.0f;
@@ -494,75 +515,91 @@ void CYOLOGenericRKNNDetector::drawDetections(cv::Mat& frame, const std::vector<
     }
 }
 
-void CYOLOGenericRKNNDetector::sendDetectionsCallback(const std::vector<Json_de>& detections)
+/**
+ * Publishes ONE observation frame for the processed frame: every detection,
+ * unselected and unsmoothed. Boxes are normalized to the (unrotated) sensor
+ * frame, top-left origin. A frame with no detections is still published
+ * (empty list) so consumers can age their tracks.
+ */
+void CRknnBackend::publishObservations(const std::vector<Json_de>& detections, int frame_width, int frame_height, uint64_t tm_capture)
 {
-    if (detections.empty())
+    if (m_sink == nullptr || m_benchmark_disable_callback || frame_width <= 0 || frame_height <= 0) return;
+
+    de::ai::ObservationFrame frame;
+    frame.cam_id = m_config.cam_id;
+    frame.tm_capture = static_cast<int64_t>(tm_capture);
+
+    for (const auto& detection : detections)
     {
-        if (m_object_found)
+        if (!(detection.contains("px") && detection.contains("py") &&
+              detection.contains("pw") && detection.contains("ph") &&
+              detection.contains("confidence") && detection.contains("class_id")))
         {
-            m_object_found = false;
-            if (m_callback) m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_LOST);
+            continue;
         }
-        if (m_de_camera_draw)
-        {
-            clearCameraOverlayShapes();
-        }
-        return;
+
+        de::ai::Observation o;
+        o.x = detection["px"].get<double>() / static_cast<double>(frame_width);
+        o.y = detection["py"].get<double>() / static_cast<double>(frame_height);
+        o.w = detection["pw"].get<double>() / static_cast<double>(frame_width);
+        o.h = detection["ph"].get<double>() / static_cast<double>(frame_height);
+
+        // keep the box inside [0..1] against rounding at the frame border
+        o.x = std::max(0.0, std::min(1.0, o.x));
+        o.y = std::max(0.0, std::min(1.0, o.y));
+        o.w = std::min(o.w, 1.0 - o.x);
+        o.h = std::min(o.h, 1.0 - o.y);
+        if (o.w <= 0.0 || o.h <= 0.0) continue;
+
+        o.conf = std::max(0.0, std::min(1.0, detection["confidence"].get<double>()));
+
+        o.has_cls_id = true;
+        o.cls_id = detection["class_id"].get<int>();
+        o.cls = (o.cls_id >= 0 && static_cast<size_t>(o.cls_id) < m_class_names.size())
+                    ? m_class_names[o.cls_id] : std::string("unknown");
+
+        frame.obs.push_back(o);
     }
 
-    if (!m_object_found)
+    m_sink->onObservations(frame);
+
+    const bool object_found = !frame.obs.empty();
+    if (object_found != m_object_found)
     {
-        m_object_found = true;
-        if (m_callback) m_callback->onTrackStatusChanged(TrackingTarget_STATUS_AI_Recognition_DETECTED  );
-    }
-
-#ifdef DDEBUG
-    std::cout << _INFO_CONSOLE_TEXT << "Objects detected: ";
-    for (size_t i = 0; i < detections.size(); ++i)
-    {
-        const auto& det = detections[i];
-        std::string class_name = (det.contains("class_name")) ? det["class_name"].get<std::string>() : "unknown";
-        std::cout << _LOG_CONSOLE_BOLD_TEXT << class_name << _NORMAL_CONSOLE_TEXT_;
-        if (i < detections.size() - 1) std::cout << ", ";
-    }
-    std::cout << std::endl;
-#endif
-
-    if (m_callback)
-    {
-        m_callback->onTrack(detections);
-
-        if (m_de_camera_draw)
-        {
-            // Detection boxes are drawn by de_camera's overlay library on the
-            // streamed frame instead of painting them on the output frame.
-            // Every update is a full SET_SHAPE batch so de_camera recovers the
-            // shapes after a restart or a CLEAR.
-            m_callback->onCameraOverlayDetections(buildOverlayDetections(detections));
-            m_overlay_shapes_drawn = true;
-        }
-
-        const auto best_it = std::max_element(
-            detections.begin(),
-            detections.end(),
-            [](const Json_de& lhs, const Json_de& rhs)
-            {
-                const float lc = lhs.contains("confidence") ? lhs["confidence"].get<float>() : 0.0f;
-                const float rc = rhs.contains("confidence") ? rhs["confidence"].get<float>() : 0.0f;
-                return lc < rc;
-            }
-        );
-
-        if (best_it != detections.end())
-        {
-            m_callback->onBestObject(*best_it);
-        }
+        m_object_found = object_found;
+        m_sink->onDetectionStatus(object_found ? TrackingTarget_STATUS_AI_Recognition_DETECTED
+                                               : TrackingTarget_STATUS_AI_Recognition_LOST);
     }
 }
 
-std::vector<int> CYOLOGenericRKNNDetector::nmsBoxes(const std::vector<cv::Rect>& boxes,
-                                                    const std::vector<float>& scores,
-                                                    float nms_threshold) const
+/**
+ * Detection boxes are drawn by de_camera's overlay library on the streamed
+ * frame instead of painting them on the output frame. Sent on a slower
+ * cadence than the observations; every update is a full SET_SHAPE batch so
+ * de_camera recovers the shapes after a restart or a CLEAR.
+ */
+void CRknnBackend::publishOverlay(const std::vector<Json_de>& detections)
+{
+    if (!m_de_camera_draw || m_sink == nullptr) return;
+
+    m_overlay_counter++;
+    if (m_overlay_counter < m_overlay_frames_between_updates) return;
+    m_overlay_counter = 0;
+
+    if (!detections.empty())
+    {
+        m_sink->onOverlayDetections(buildOverlayDetections(detections));
+        m_overlay_shapes_drawn = true;
+    }
+    else
+    {
+        clearCameraOverlayShapes();
+    }
+}
+
+std::vector<int> CRknnBackend::nmsBoxes(const std::vector<cv::Rect>& boxes,
+                                        const std::vector<float>& scores,
+                                        float nms_threshold) const
 {
     std::vector<int> indices(boxes.size());
     std::iota(indices.begin(), indices.end(), 0);
@@ -611,8 +648,7 @@ std::vector<int> CYOLOGenericRKNNDetector::nmsBoxes(const std::vector<cv::Rect>&
     return keep;
 }
 
-#ifdef RKNN_RUNTIME_AVAILABLE
-bool CYOLOGenericRKNNDetector::initRKNNRuntime()
+bool CRknnBackend::initRKNNRuntime()
 {
     std::ifstream model_file(m_model_path, std::ios::binary | std::ios::ate);
     if (!model_file.is_open())
@@ -647,12 +683,12 @@ bool CYOLOGenericRKNNDetector::initRKNNRuntime()
     }
 
 // Force the NPU to use all 3 cores on the RK3588 (Core 0, 1, and 2)
-    // The enum value for RKNN_NPU_CORE_0_1_2 is typically 3 or 7 depending on the SDK version, 
+    // The enum value for RKNN_NPU_CORE_0_1_2 is typically 3 or 7 depending on the SDK version,
     // but RKNN_NPU_CORE_ALL (0xFFFF) is the safest brute-force method.
     ret = rknn_set_core_mask(m_rknn_ctx, RKNN_NPU_CORE_ALL);
     if (ret < 0)
     {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Warning: rknn_set_core_mask failed: " << ret 
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Warning: rknn_set_core_mask failed: " << ret
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
     else
@@ -729,9 +765,9 @@ bool CYOLOGenericRKNNDetector::initRKNNRuntime()
     return true;
 }
 
-std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vector<rknn_output>& outputs,
-                                                                 int original_width,
-                                                                 int original_height)
+std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_output>& outputs,
+                                                     int original_width,
+                                                     int original_height)
 {
     std::vector<cv::Rect> boxes;
     std::vector<float> scores;
@@ -752,9 +788,9 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
         }
 
         // Log tensor format for debugging
-        std::cout << _INFO_CONSOLE_TEXT << "Output tensor " << out_idx 
+        std::cout << _INFO_CONSOLE_TEXT << "Output tensor " << out_idx
                   << ": dims=" << attr.n_dims;
-        for (int d = 0; d < attr.n_dims; ++d)
+        for (uint32_t d = 0; d < attr.n_dims; ++d)
         {
             std::cout << "[" << attr.dims[d] << "]";
         }
@@ -763,7 +799,7 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
 
         // Detect YOLOv5 from model name or output characteristics
         bool is_yolov5 = false;
-        if (m_model_path.find("yolo5") != std::string::npos || 
+        if (m_model_path.find("yolo5") != std::string::npos ||
             m_model_path.find("yolov5") != std::string::npos)
         {
             is_yolov5 = true;
@@ -859,11 +895,11 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
             };
 
             int accepted_from_tensor = 0;
-            
-            std::cout << _INFO_CONSOLE_TEXT << "Processing YOLOv5 grid [" << grid_h << "x" << grid_w 
+
+            std::cout << _INFO_CONSOLE_TEXT << "Processing YOLOv5 grid [" << grid_h << "x" << grid_w
                       << "] with " << num_anchors << " anchors"
                       << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            
+
             for (int anchor = 0; anchor < num_anchors; ++anchor)
             {
                 for (int gy = 0; gy < grid_h; ++gy)
@@ -882,7 +918,7 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                         {
                             continue;
                         }
-                        
+
                         // Find best class
                         int best_class = -1;
                         float best_class_score = 0.0f;
@@ -895,19 +931,19 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                                 best_class = c;
                             }
                         }
-                        
+
                         const float confidence = objectness * best_class_score;
                         if (confidence < m_confidence_threshold)
                         {
                             continue;
                         }
-                        
+
                         if (!m_allowed_class_indices.empty() &&
                             m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
                         {
                             continue;
                         }
-                        
+
                         // YOLOv5 decode with anchors and strides.
                         const float sx = maybe_sigmoid(raw_x);
                         const float sy = maybe_sigmoid(raw_y);
@@ -921,21 +957,21 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                         const float cy_pixel = ((sy * 2.0f) - 0.5f + static_cast<float>(gy)) * stride_y;
                         const float w_pixel = (sw * 2.0f) * (sw * 2.0f) * anchor_w;
                         const float h_pixel = (sh * 2.0f) * (sh * 2.0f) * anchor_h;
-                        
+
                         // Sample-style scaling (input/original ratios).
                         const float scale_w = static_cast<float>(m_input_width) / static_cast<float>(std::max(1, original_width));
                         const float scale_h = static_cast<float>(m_input_height) / static_cast<float>(std::max(1, original_height));
-                        
+
                         int x = static_cast<int>((cx_pixel - (w_pixel * 0.5f)) / scale_w);
                         int y = static_cast<int>((cy_pixel - (h_pixel * 0.5f)) / scale_h);
                         int bw = static_cast<int>(w_pixel / scale_w);
                         int bh = static_cast<int>(h_pixel / scale_h);
-                        
+
                         x = std::max(0, std::min(x, original_width - 1));
                         y = std::max(0, std::min(y, original_height - 1));
                         bw = std::max(1, std::min(bw, original_width - x));
                         bh = std::max(1, std::min(bh, original_height - y));
-                        
+
                         ++accepted_from_tensor;
 
                         boxes.emplace_back(x, y, bw, bh);
@@ -1014,7 +1050,7 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                 continue;
             }
         }
-        else if (is_yolov5 && attr.n_dims == 2 && attr.dims[0] == 1 && 
+        else if (is_yolov5 && attr.n_dims == 2 && attr.dims[0] == 1 &&
                  (attr.dims[1] == 25200 || attr.dims[1] >= 2100000))
         {
             // YOLOv5 format: [1, 25200] with 85 channels per detection (normalized coordinates)
@@ -1075,7 +1111,7 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                 {
                     break;
                 }
-                
+
                 const float cx_raw = value_at_linear(base_offset + 0);
                 const float cy_raw = value_at_linear(base_offset + 1);
                 const float w_raw = value_at_linear(base_offset + 2);
@@ -1098,24 +1134,24 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                         best_class = c;
                     }
                 }
-                
+
                 if (best_class < 0)
                 {
                     continue;
                 }
-                
+
                 const float confidence = objectness * best_class_score;
                 if (confidence < m_confidence_threshold)
                 {
                     continue;
                 }
-                
+
                 if (!m_allowed_class_indices.empty() &&
                     m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
                 {
                     continue;
                 }
-                
+
                 // Adaptive coordinate interpretation for flattened YOLOv5 exports:
                 // - normalized [0..1]
                 // - direct pixel values in model input space
@@ -1129,21 +1165,21 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                 const float cy_pixel = normalized_coords ? (cy_raw * static_cast<float>(m_input_height)) : cy_raw;
                 const float w_pixel = normalized_coords ? (w_raw * static_cast<float>(m_input_width)) : w_raw;
                 const float h_pixel = normalized_coords ? (h_raw * static_cast<float>(m_input_height)) : h_raw;
-                
+
                 // Sample-style scaling (input/original ratios).
                 const float scale_w = static_cast<float>(m_input_width) / static_cast<float>(std::max(1, original_width));
                 const float scale_h = static_cast<float>(m_input_height) / static_cast<float>(std::max(1, original_height));
-                
+
                 int x = static_cast<int>((cx_pixel - (w_pixel * 0.5f)) / scale_w);
                 int y = static_cast<int>((cy_pixel - (h_pixel * 0.5f)) / scale_h);
                 int bw = static_cast<int>(w_pixel / scale_w);
                 int bh = static_cast<int>(h_pixel / scale_h);
-                
+
                 x = std::max(0, std::min(x, original_width - 1));
                 y = std::max(0, std::min(y, original_height - 1));
                 bw = std::max(1, std::min(bw, original_width - x));
                 bh = std::max(1, std::min(bh, original_height - y));
-                
+
                 ++accepted_flat;
 
                 boxes.emplace_back(x, y, bw, bh);
@@ -1176,11 +1212,27 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
             {
                 if (!m_warned_unsupported_layout)
                 {
-                    std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Unsupported flattened output layout. n_elems="
-                              << total_values << ", attr_n_elems=" << attr_total_values
-                              << ", buffer_values=" << buffer_total_values
-                              << ", expected multiple of " << num_detections
-                              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    if (total_values == num_detections)
+                    {
+                        // [1, 8400] single-channel: the export kept only one
+                        // value per anchor (e.g. a ReduceMax of class scores).
+                        // There are no box/class channels to decode - the model
+                        // was exported with truncated output nodes; re-export
+                        // with the detection head intact.
+                        std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                                  << "Truncated RKNN export: output has only one value per anchor "
+                                     "(no box/class channels). Re-export the model with the full "
+                                     "detection head."
+                                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    }
+                    else
+                    {
+                        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Unsupported flattened output layout. n_elems="
+                                  << total_values << ", attr_n_elems=" << attr_total_values
+                                  << ", buffer_values=" << buffer_total_values
+                                  << ", expected multiple of " << num_detections
+                                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    }
                     m_warned_unsupported_layout = true;
                 }
                 continue;
@@ -1203,13 +1255,13 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                 {
                     break;
                 }
-                
+
                 // Extract center-based box coordinates (already in pixels)
                 const float cx = value_at_linear(base_offset + 0);
                 const float cy = value_at_linear(base_offset + 1);
                 const float w = value_at_linear(base_offset + 2);
                 const float h = value_at_linear(base_offset + 3);
-                
+
                 const float objectness = has_objectness_flat ? value_at_linear(base_offset + 4) : 1.0f;
 
                 // Find best class score
@@ -1224,37 +1276,37 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
                         best_class = c;
                     }
                 }
-                
+
                 if (best_class < 0)
                 {
                     continue;
                 }
-                
+
                 const float confidence = objectness * best_class_score;
                 if (confidence < m_confidence_threshold)
                 {
                     continue;
                 }
-                
+
                 if (!m_allowed_class_indices.empty() &&
                     m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
                 {
                     continue;
                 }
-                
+
                 const float scale_x = static_cast<float>(original_width) / static_cast<float>(m_input_width);
                 const float scale_y = static_cast<float>(original_height) / static_cast<float>(m_input_height);
-                
+
                 int x = static_cast<int>((cx - (w * 0.5f)) * scale_x);
                 int y = static_cast<int>((cy - (h * 0.5f)) * scale_y);
                 int bw = static_cast<int>(w * scale_x);
                 int bh = static_cast<int>(h * scale_y);
-                
+
                 x = std::max(0, std::min(x, original_width - 1));
                 y = std::max(0, std::min(y, original_height - 1));
                 bw = std::max(1, std::min(bw, original_width - x));
                 bh = std::max(1, std::min(bh, original_height - y));
-                
+
                 boxes.emplace_back(x, y, bw, bh);
                 scores.push_back(confidence);
                 class_ids.push_back(best_class);
@@ -1380,4 +1432,5 @@ std::vector<Json_de> CYOLOGenericRKNNDetector::postprocessOutput(const std::vect
 
     return detections;
 }
-#endif
+
+#endif // PERCEIVE_BACKEND_RKNN

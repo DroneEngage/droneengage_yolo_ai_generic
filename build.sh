@@ -6,8 +6,8 @@
 #   - RELEASE sets CMAKE_BUILD_TYPE=RELEASE (default is DEBUG)
 #   - Any bare token like DDEBUG is passed to the compiler as -D<token>
 #   - Any argument containing '=' is passed to CMake as -D<arg> (e.g. FOO=ON)
-#   - USE_ONNX_GPU=ON and BUILD_RKNN_APP=OFF are included by default (ONNX
-#     path). Use build_rknn.sh for the RKNN target.
+#   - USE_ONNX_GPU=ON is included by default (ONNX path). Use
+#     build_rknn.sh for a de_perceive build with the 'rknn' backend.
 
 # Default build type is DEBUG
 BUILD_TYPE="DEBUG"
@@ -34,7 +34,7 @@ mkdir build
 cd build
 export CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 export CXXFLAGS="$CXXFLAGS $EXTRA_CFLAGS"
-cmake -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_VERBOSE_MAKEFILE:BOOL=ON -DUSE_ONNX_GPU=ON -DBUILD_RKNN_APP=OFF $ADDITIONAL_DEFINES ../
+cmake -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_VERBOSE_MAKEFILE:BOOL=ON -DUSE_ONNX_GPU=ON $ADDITIONAL_DEFINES ../
 if make; then
     if [ -f "./build_success.cmake" ]; then
         cmake -P "./build_success.cmake"

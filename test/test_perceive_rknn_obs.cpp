@@ -1,0 +1,305 @@
+/**
+ * @file test_perceive_rknn_obs.cpp
+ * @brief integration test: the RKNN backend publishes one observation
+ *        frame per processed image carrying EVERY detection.
+ *
+ * Hardware-gated: requires a Rockchip NPU (librknnrt + driver) and a .rknn
+ * model. Uses test/data/test-image-640x640.jpg. Built with BUILD_TESTS=ON
+ * and PERCEIVE_BACKEND_RKNN=ON (build_rknn.sh); run with
+ * ./test/test_perceive_rknn_obs [model.rknn] [image.jpg].
+ *
+ * It prints each detection as "cls conf x y w h" so the output can be
+ * compared with the ONNX backend on the same image (test_perceive_obs
+ * equivalent / CA-0014 acceptance: same classes, boxes within 5% of frame).
+ */
+
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <opencv2/opencv.hpp>
+
+#include "../src/de_common/de_databus/messages.hpp"
+#include "../src/perceive/perceive_backend.hpp"
+#include "../src/perceive/tracking_sink.hpp"
+#include "../src/perceive/backends/rknn/rknn_backend.hpp"
+
+#ifndef PERCEIVE_SOURCE_DIR
+#define PERCEIVE_SOURCE_DIR "."
+#endif
+
+#define ASSERT_TRUE(condition) \
+    do { \
+        if (!(condition)) { \
+            std::cerr << "ASSERTION FAILED: " << #condition << " at line " << __LINE__ << std::endl; \
+            return false; \
+        } \
+    } while(0)
+
+#define ASSERT_EQ(val1, val2) ASSERT_TRUE((val1) == (val2))
+
+static const std::vector<std::string> COCO = {
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush"
+};
+
+class CollectingSink : public de::perceive::IObservationSink
+{
+public:
+    std::vector<de::ai::ObservationFrame> frames;
+    std::vector<int> statuses;
+
+    void onObservations(const de::ai::ObservationFrame& frame) override { frames.push_back(frame); }
+    void onDetectionStatus(const int& status) override { statuses.push_back(status); }
+    void onOverlayDetections(const Json_de) override {}
+    void onOverlayRemove() override {}
+};
+
+// release the RKNN context while the process is still alive: the backend is a
+// process-wide singleton and the NPU cannot be freed from a static destructor
+// after the driver shut down
+struct BackendGuard
+{
+    ~BackendGuard() { de::perceive::rknn::CRknnBackend::getInstance().uninit(); }
+};
+
+static std::string g_model;
+static cv::Mat g_image;
+
+static de::perceive::BackendConfig makeConfig()
+{
+    de::perceive::BackendConfig c;
+    c.cam_id = "DE-TEST-CAM";
+    c.model_path = g_model;
+    c.class_names = COCO;
+    return c;
+}
+
+// a frame must survive the same strict path a consumer uses
+static bool wireValid(const de::ai::ObservationFrame& f)
+{
+    Json_de wire;
+    std::string err;
+    if (!de::ai::obsBuild(f, wire, err)) { std::cerr << "obsBuild: " << err << std::endl; return false; }
+
+    de::ai::ObservationFrame back;
+    if (!de::ai::obsParse(wire, back, err)) { std::cerr << "obsParse: " << err << std::endl; return false; }
+
+    return back.obs.size() == f.obs.size();
+}
+
+static void dumpDetections(const de::ai::ObservationFrame& f)
+{
+    for (const auto& o : f.obs)
+    {
+        std::cout << "DET " << o.cls << " " << o.conf << " "
+                  << o.x << " " << o.y << " " << o.w << " " << o.h << std::endl;
+    }
+}
+
+bool test_all_detections_published()
+{
+    std::cout << "Testing: one frame carrying every detection..." << std::endl;
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::perceive::rknn::CRknnBackend::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &sink));
+
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 1);
+
+    const de::ai::ObservationFrame& f = sink.frames[0];
+    ASSERT_EQ(f.cam_id, std::string("DE-TEST-CAM"));
+    ASSERT_TRUE(f.tm_capture > 0);
+    ASSERT_TRUE(wireValid(f));
+
+    ASSERT_TRUE(!f.obs.empty());
+
+    for (const auto& o : f.obs)
+    {
+        ASSERT_TRUE(!o.cls.empty() && o.cls != "unknown");
+        ASSERT_TRUE(o.has_cls_id);
+        ASSERT_EQ(o.cls, COCO[o.cls_id]);
+        ASSERT_TRUE(o.conf >= 0.0 && o.conf <= 1.0);
+        ASSERT_TRUE(o.x >= 0.0 && o.y >= 0.0 && o.w > 0.0 && o.h > 0.0);
+        ASSERT_TRUE(o.x + o.w <= 1.0 + 1e-6 && o.y + o.h <= 1.0 + 1e-6);
+        ASSERT_TRUE(!o.has_trk);   // track ids belong to the track layer
+    }
+
+    dumpDetections(f);
+
+    std::cout << "passed (" << f.obs.size() << " observations)" << std::endl;
+    return true;
+}
+
+bool test_one_frame_per_image_and_empty_frames()
+{
+    std::cout << "Testing: one frame per processed image, empty frames published..." << std::endl;
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::perceive::rknn::CRknnBackend::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &sink));
+    backend.loadAllowedClassIndices(Json_de::array());
+
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 2);
+    ASSERT_EQ(sink.frames[0].obs.size(), sink.frames[1].obs.size());
+    ASSERT_TRUE(sink.frames[1].tm_capture >= sink.frames[0].tm_capture);
+
+    cv::Mat black = cv::Mat::zeros(480, 640, CV_8UC3);
+    ASSERT_TRUE(backend.processImage(black));
+    ASSERT_EQ(sink.frames.size(), (size_t) 3);
+    ASSERT_EQ(sink.frames[2].obs.size(), (size_t) 0);
+    ASSERT_TRUE(wireValid(sink.frames[2]));
+
+    // status only changes on transitions: DETECTED once, then LOST once
+    ASSERT_EQ(sink.statuses.size(), (size_t) 2);
+    ASSERT_EQ(sink.statuses[0], (int) TrackingTarget_STATUS_AI_Recognition_DETECTED);
+    ASSERT_EQ(sink.statuses[1], (int) TrackingTarget_STATUS_AI_Recognition_LOST);
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_class_selection()
+{
+    std::cout << "Testing: class selection (1076 SEARCH) filters observations..." << std::endl;
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::perceive::rknn::CRknnBackend::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &sink));
+
+    // find a class present in the image first
+    backend.loadAllowedClassIndices(Json_de::array());
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 1);
+    ASSERT_TRUE(!sink.frames[0].obs.empty());
+    const int present_cls = sink.frames[0].obs[0].cls_id;
+
+    backend.loadAllowedClassIndices(Json_de::parse("[" + std::to_string(present_cls) + "]"));
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 2);
+    ASSERT_TRUE(!sink.frames[1].obs.empty());
+    for (const auto& o : sink.frames[1].obs)
+    {
+        ASSERT_EQ(o.cls_id, present_cls);
+    }
+
+    // a class the image does not contain: a frame is still published, empty
+    const int absent_cls = (present_cls == 0) ? 79 : 0;
+    backend.loadAllowedClassIndices(Json_de::parse("[" + std::to_string(absent_cls) + "]"));
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 3);
+    for (const auto& o : sink.frames[2].obs)
+    {
+        ASSERT_EQ(o.cls_id, absent_cls);
+    }
+
+    backend.loadAllowedClassIndices(Json_de::array());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_tracked_observations()
+{
+    std::cout << "Testing: through the track stage every published entry carries a stable trk..." << std::endl;
+
+    CollectingSink downstream;
+    de::perceive::CTrackingSink tracking(&downstream);
+    de::ai::TrackManagerConfig tc;
+    tc.confirm_hits = 3;
+    tracking.configure(tc);
+
+    BackendGuard guard;
+    auto& backend = de::perceive::rknn::CRknnBackend::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(), &tracking));
+    backend.loadAllowedClassIndices(Json_de::array());
+
+    // a short synthetic clip: the test image sliding right by 3 px per frame
+    const int FRAMES = 8;
+    for (int i = 0; i < FRAMES; ++i)
+    {
+        cv::Mat m = (cv::Mat_<double>(2, 3) << 1, 0, 3.0 * i, 0, 1, 0);
+        cv::Mat shifted;
+        cv::warpAffine(g_image, shifted, m, g_image.size());
+        ASSERT_TRUE(backend.processImage(shifted));
+    }
+
+    ASSERT_EQ(downstream.frames.size(), (size_t) FRAMES);   // still one frame per processed image
+
+    // nothing is confirmed before confirm_hits matched frames
+    ASSERT_EQ(downstream.frames[0].obs.size(), (size_t) 0);
+    ASSERT_EQ(downstream.frames[1].obs.size(), (size_t) 0);
+
+    // from the third frame on: every entry has a trk, ids stay the same frame to frame
+    ASSERT_TRUE(!downstream.frames[2].obs.empty());
+    for (int i = 2; i < FRAMES; ++i)
+    {
+        const de::ai::ObservationFrame& f = downstream.frames[i];
+        ASSERT_TRUE(wireValid(f));
+        for (const auto& o : f.obs) ASSERT_TRUE(o.has_trk && o.trk > 0);
+    }
+
+    // the objects confirmed in frame 3 keep their ids in the last frame
+    int still_tracked = 0;
+    for (const auto& a : downstream.frames[2].obs)
+    {
+        for (const auto& b : downstream.frames[FRAMES - 1].obs)
+        {
+            if (a.trk == b.trk) { ASSERT_EQ(a.cls, b.cls); ++still_tracked; }
+        }
+    }
+    ASSERT_TRUE(still_tracked >= 1);
+
+    // an empty frame passes through the stage without inventing detections
+    cv::Mat black = cv::Mat::zeros(480, 640, CV_8UC3);
+    ASSERT_TRUE(backend.processImage(black));
+    ASSERT_EQ(downstream.frames.back().obs.size(), (size_t) 0);
+
+    std::cout << "passed (" << downstream.frames[2].obs.size() << " confirmed, " << still_tracked << " kept id)" << std::endl;
+    return true;
+}
+
+int main(int argc, char** argv)
+{
+    g_model = (argc > 1) ? argv[1] : std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo26n.rknn";
+    const std::string image_path = (argc > 2) ? argv[2] : std::string(PERCEIVE_SOURCE_DIR) + "/test/data/test-image-640x640.jpg";
+
+    g_image = cv::imread(image_path);
+    if (g_image.empty())
+    {
+        std::cerr << "cannot read test image " << image_path << std::endl;
+        return 2;
+    }
+
+    bool ok = true;
+
+    ok &= test_all_detections_published();
+    ok &= test_one_frame_per_image_and_empty_frames();
+    ok &= test_class_selection();
+    ok &= test_tracked_observations();
+
+    if (ok)
+    {
+        std::cout << std::endl << "ALL TESTS PASSED" << std::endl;
+        return 0;
+    }
+
+    std::cout << std::endl << "TESTS FAILED" << std::endl;
+    return 1;
+}

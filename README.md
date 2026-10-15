@@ -39,18 +39,20 @@ Main implementation files:
 - `src/perceive/perceive_main.cpp`
 - `src/perceive/perceive_backend.hpp` — the backend contract: *observations out*
 - `src/perceive/backends/onnx/` — the ONNX backend (YOLO11/YOLO26)
+- `src/perceive/backends/rknn/` — the RKNN backend (Rockchip NPU, .rknn models)
+- `src/perceive/backends/imx500_udp/` — detections over UDP (IMX500/rpicam-apps)
+- `src/perceive/backends/hailo/` — the HailoRT backend (Pi5+Hailo8L)
 
 ## Runtime Variants
 
-This repository supports two plugin runtime paths:
+One binary, `de_perceive` (entry `src/main.cpp`), hosts every backend; the
+config key `"backend"` selects which one runs:
 
-1. `de_perceive` (ONNX/OpenCV path; config key `"backend": "onnx"`)
-- Entry: `src/main.cpp`
-- Default config: `de_perceive.config.module.json`
-
-2. `de_yolo_generic_rknn` (RKNN/OpenCV path)
-- Entry: `src/main_rknn.cpp`
-- Default config: `de_yolo_ai_generic_rknn.config.module.json`
+- `"onnx"` — ONNX/OpenCV path (YOLO11/YOLO26 .onnx models)
+- `"rknn"` — RKNN/OpenCV path on Rockchip NPU (.rknn models; built only when
+  the RKNN SDK is installed)
+- `"imx500_udp"` — detections over UDP, no video/model
+- `"hailo"` — HailoRT on Pi5+Hailo8L (.hef models)
 
 ## Build
 
@@ -71,10 +73,10 @@ ONNX variant:
 ./bin/de_perceive -c ./de_perceive.config.module.json -b ./de_perceive.config.local
 ```
 
-RKNN variant:
+RKNN variant (same binary, different config):
 
 ```bash
-./bin/de_yolo_generic_rknn -c ./de_yolo_ai_generic_rknn.config.module.json -b ./de_perceive.config.local
+./bin/de_perceive -c ./de_yolo_ai_generic_rknn.config.module.json -b ./de_perceive.config.local
 ```
 
 Useful options:

@@ -96,7 +96,6 @@ set(CMAKE_CXX_EXTENSIONS        OFF)
 option(USE_ONNX_GPU "Enable ONNX Runtime CUDA support" ON)
 option(DDEBUG       "Enable detailed debug output"     OFF)
 option(BUILD_TESTS  "Build test binaries"             OFF)
-option(BUILD_RKNN_APP "Build separate RKNN app target" ON)
 option(REQUIRE_RKNN_SDK "Fail build when RKNN SDK is missing" OFF)
 # TEST_MODE: hardware/external-feed backends compiled out. Defaults ON on
 # non-ARM hosts (x86 dev machines) like the old module's TEST_MODE_NO_HAILO_LINK.
@@ -105,18 +104,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm)")
 else()
     set(TEST_MODE_DEFAULT ON)
 endif()
-option(TEST_MODE "Compile out the hailo + imx500_udp perceive backends" ${TEST_MODE_DEFAULT})
+option(TEST_MODE "Compile out the hailo + imx500_udp + rknn perceive backends" ${TEST_MODE_DEFAULT})
 option(PERCEIVE_BACKEND_ONNX "Build the onnx backend (needs ONNX Runtime)" ON)
 option(PERCEIVE_BACKEND_IMX500_UDP "Build the imx500_udp backend (UDP detections in, no video)" ON)
 option(PERCEIVE_BACKEND_HAILO "Build the hailo backend (auto-skipped when HailoRT is absent)" ON)
 option(REQUIRE_HAILO_RT "Fail build when HailoRT (hailo backend) is missing" OFF)
-
-# The RKNN build skips ONNX Runtime entirely, so the onnx backend cannot be
-# part of it; the other backends still produce a de_perceive binary.
-if(BUILD_RKNN_APP AND PERCEIVE_BACKEND_ONNX)
-    set(PERCEIVE_BACKEND_ONNX OFF)
-    message(STATUS "RKNN app build: 'onnx' backend disabled (ONNX Runtime skipped)")
-endif()
+option(PERCEIVE_BACKEND_RKNN "Build the rknn backend (auto-skipped when the RKNN SDK is absent)" ON)
 
 # ──────────────────────────────────────────────────────────────
 # Perceive backend availability
@@ -126,7 +119,8 @@ endif()
 if(TEST_MODE)
     set(PERCEIVE_BACKEND_IMX500_UDP OFF)
     set(PERCEIVE_BACKEND_HAILO OFF)
-    message(STATUS "${Yellow}TEST_MODE: hailo + imx500_udp backends compiled out.${ColourReset}")
+    set(PERCEIVE_BACKEND_RKNN OFF)
+    message(STATUS "${Yellow}TEST_MODE: hailo + imx500_udp + rknn backends compiled out.${ColourReset}")
 else()
     # imx500_udp is portable (plain UDP sockets); default ON.
     # hailo compiles only when HailoRT headers+lib are present; the
@@ -145,6 +139,34 @@ else()
         message(STATUS "HailoRT not found - 'hailo' backend excluded")
         if(REQUIRE_HAILO_RT)
             message(FATAL_ERROR "REQUIRE_HAILO_RT is ON but HailoRT was not found.")
+        endif()
+    endif()
+
+    # rknn compiles only when the RKNN SDK (rknn_api.h + librknnrt) is
+    # present; the PERCEIVE_BACKEND_RKNN switch can still force it off.
+    # RKNN_SDK_ROOT (cache var or env) points at a non-standard SDK install
+    # (e.g. an SDK copied next to the repo for a syntax check).
+    if(PERCEIVE_BACKEND_RKNN)
+        if(NOT RKNN_SDK_ROOT AND DEFINED ENV{RKNN_SDK_ROOT})
+            set(RKNN_SDK_ROOT "$ENV{RKNN_SDK_ROOT}")
+        endif()
+        find_path(RKNN_INCLUDE_DIR rknn_api.h
+            PATHS ${RKNN_SDK_ROOT}/include /usr/include /usr/local/include /opt/rknpu2/include
+        )
+        find_library(RKNN_RUNTIME_LIBRARY NAMES rknnrt
+            PATHS ${RKNN_SDK_ROOT}/lib /usr/lib /usr/local/lib /usr/lib/aarch64-linux-gnu /opt/rknpu2/lib
+        )
+    endif()
+
+    if(PERCEIVE_BACKEND_RKNN AND RKNN_INCLUDE_DIR AND RKNN_RUNTIME_LIBRARY)
+        message(STATUS "RKNN SDK found - 'rknn' backend enabled")
+        message(STATUS "  Include: ${RKNN_INCLUDE_DIR}")
+        message(STATUS "  Lib:     ${RKNN_RUNTIME_LIBRARY}")
+    else()
+        set(PERCEIVE_BACKEND_RKNN OFF)
+        message(STATUS "RKNN SDK not found - 'rknn' backend excluded")
+        if(REQUIRE_RKNN_SDK)
+            message(FATAL_ERROR "REQUIRE_RKNN_SDK is ON but the RKNN SDK was not found.")
         endif()
     endif()
 endif()
@@ -221,24 +243,23 @@ if(PERCEIVE_BACKEND_HAILO)
     file(GLOB HAILO_SOURCES "src/perceive/backends/hailo/*.cpp")
     list(APPEND ALL_SOURCES ${HAILO_SOURCES})
 endif()
+if(PERCEIVE_BACKEND_RKNN)
+    file(GLOB RKNN_SOURCES "src/perceive/backends/rknn/*.cpp")
+    list(APPEND ALL_SOURCES ${RKNN_SOURCES})
+endif()
 
 # src/helpers/* are stale copies of de_common helpers - the de_common
 # versions above win (newer: unix-socket fallback, monotonic clock)
 list(FILTER ALL_SOURCES EXCLUDE REGEX ".*src/helpers/.*\\.cpp$")
-
-# Exclude RKNN-specific files for regular ONNX build
-list(FILTER ALL_SOURCES EXCLUDE REGEX ".*main_rknn\\.cpp$")
-list(FILTER ALL_SOURCES EXCLUDE REGEX ".*yolo_generic_rknn.*\\.cpp$")
 
 set(SOURCES ${ALL_SOURCES})
 
 # ──────────────────────────────────────────────────────────────
 # Target – SHARED library (.so)
 # ──────────────────────────────────────────────────────────────
-# de_perceive: built whenever at least one perceive backend is enabled
-# (no longer tied to NOT BUILD_RKNN_APP now that non-ONNX backends exist).
+# de_perceive: built whenever at least one perceive backend is enabled.
 # ──────────────────────────────────────────────────────────────
-if(PERCEIVE_BACKEND_ONNX OR PERCEIVE_BACKEND_IMX500_UDP OR PERCEIVE_BACKEND_HAILO)
+if(PERCEIVE_BACKEND_ONNX OR PERCEIVE_BACKEND_IMX500_UDP OR PERCEIVE_BACKEND_HAILO OR PERCEIVE_BACKEND_RKNN)
 add_executable(de_perceive ${SOURCES})
 
 target_include_directories(de_perceive
@@ -281,12 +302,18 @@ target_compile_definitions(de_perceive
         $<$<BOOL:${PERCEIVE_BACKEND_ONNX}>:PERCEIVE_BACKEND_ONNX>
         $<$<BOOL:${PERCEIVE_BACKEND_IMX500_UDP}>:PERCEIVE_BACKEND_IMX500_UDP>
         $<$<BOOL:${PERCEIVE_BACKEND_HAILO}>:PERCEIVE_BACKEND_HAILO>
+        $<$<BOOL:${PERCEIVE_BACKEND_RKNN}>:PERCEIVE_BACKEND_RKNN>
         __APP__VERSION__=\"${__APP__VERSION__}\"
 )
 
 if(PERCEIVE_BACKEND_HAILO)
     target_include_directories(de_perceive PRIVATE ${HAILORT_INCLUDE_DIR})
     target_link_libraries(de_perceive PRIVATE ${HAILORT_LIBRARY})
+endif()
+
+if(PERCEIVE_BACKEND_RKNN)
+    target_include_directories(de_perceive PRIVATE ${RKNN_INCLUDE_DIR})
+    target_link_libraries(de_perceive PRIVATE ${RKNN_RUNTIME_LIBRARY})
 endif()
 
 target_compile_options(de_perceive
@@ -312,72 +339,9 @@ else()
     message(STATUS "Skipping de_perceive target (no perceive backend enabled)")
 endif()
 
-if(BUILD_RKNN_APP)
-    set(RKNN_SOURCES
-        "src/main_rknn.cpp"
-        "src/de_common/de_databus/*.cpp"
-        "src/de_common/helpers/*.cpp"
-        "src/perceive/video.cpp"
-        "src/yolo_generic_rknn/*.cpp"
-    )
-
-    file(GLOB RKNN_APP_SOURCES ${RKNN_SOURCES})
-
-    add_executable(de_yolo_generic_rknn ${RKNN_APP_SOURCES})
-
-    target_include_directories(de_yolo_generic_rknn
-        PUBLIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-            ${OpenCV_INCLUDE_DIRS}
-    )
-
-    target_compile_definitions(de_yolo_generic_rknn
-        PRIVATE
-            $<$<BOOL:${DDEBUG}>:DDEBUG>
-            $<$<CONFIG:DEBUG>:DEBUG>
-            $<$<CONFIG:RELEASE>:RELEASE>
-            __APP__VERSION__=\"${__APP__VERSION__}\"
-    )
-
-    target_compile_options(de_yolo_generic_rknn
-        PRIVATE
-            -Wall -Wextra
-            -Wno-unused-parameter
-            $<$<CONFIG:DEBUG>:-g3 -Og>
-            $<$<CONFIG:RELEASE>:-O3 -march=native -mtune=native>
-    )
-
-    target_link_libraries(de_yolo_generic_rknn PRIVATE
-        ${OpenCV_LIBS}
-        Threads::Threads
-    )
-
-    find_path(RKNN_INCLUDE_DIR rknn_api.h
-        PATHS /usr/include /usr/local/include /opt/rknpu2/include
-    )
-
-    find_library(RKNN_RUNTIME_LIBRARY NAMES rknnrt
-        PATHS /usr/lib /usr/local/lib /usr/lib/aarch64-linux-gnu /opt/rknpu2/lib
-    )
-
-    if(RKNN_INCLUDE_DIR AND RKNN_RUNTIME_LIBRARY)
-        target_compile_definitions(de_yolo_generic_rknn PRIVATE RKNN_RUNTIME_AVAILABLE)
-        target_include_directories(de_yolo_generic_rknn PRIVATE ${RKNN_INCLUDE_DIR})
-        target_link_libraries(de_yolo_generic_rknn PRIVATE ${RKNN_RUNTIME_LIBRARY})
-        message(STATUS "RKNN SDK detected for de_yolo_generic_rknn")
-        message(STATUS "  RKNN Include: ${RKNN_INCLUDE_DIR}")
-        message(STATUS "  RKNN Library: ${RKNN_RUNTIME_LIBRARY}")
-    else()
-        message(WARNING "RKNN SDK not detected. de_yolo_generic_rknn will build in mock mode (no RKNN runtime).")
-        if(REQUIRE_RKNN_SDK)
-            message(FATAL_ERROR "REQUIRE_RKNN_SDK is ON but RKNN SDK was not found.")
-        endif()
-    endif()
-
-    set_target_properties(de_yolo_generic_rknn PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin"
-    )
-
+# The rknn variant config is still copied next to the binary when the rknn
+# backend is built; it is a de_perceive config with "backend": "rknn".
+if(PERCEIVE_BACKEND_RKNN)
     configure_file(
         de_yolo_ai_generic_rknn.config.module.json
         "${PROJECT_SOURCE_DIR}/bin/de_yolo_ai_generic_rknn.config.module.json"
@@ -449,6 +413,34 @@ if(PERCEIVE_BACKEND_ONNX)
     add_custom_target(run_perceive_tests COMMAND test_perceive_obs DEPENDS test_perceive_obs)
 endif() # PERCEIVE_BACKEND_ONNX
 
+if(PERCEIVE_BACKEND_RKNN)
+    # Observation-contract integration test: rknn backend + a .rknn model.
+    # Hardware-gated: needs the Rockchip NPU driver + librknnrt at runtime.
+    add_executable(test_perceive_rknn_obs
+        test/test_perceive_rknn_obs.cpp
+        src/perceive/backends/rknn/rknn_backend.cpp
+        src/de_common/helpers/helpers.cpp
+    )
+    target_include_directories(test_perceive_rknn_obs PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${OpenCV_INCLUDE_DIRS}
+        ${RKNN_INCLUDE_DIR}
+    )
+    target_compile_definitions(test_perceive_rknn_obs PRIVATE
+        PERCEIVE_BACKEND_RKNN
+        PERCEIVE_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+    target_link_libraries(test_perceive_rknn_obs PRIVATE
+        ${RKNN_RUNTIME_LIBRARY}
+        ${OpenCV_LIBS}
+        Threads::Threads
+    )
+    set_target_properties(test_perceive_rknn_obs PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+    )
+endif() # PERCEIVE_BACKEND_RKNN
+
     # hailo NMS-output -> obs builder test (pure header path, no HailoRT needed)
     add_executable(test_perceive_hailo_obs
         test/test_perceive_hailo_obs.cpp
@@ -496,10 +488,10 @@ message(STATUS "Build type           : ${CMAKE_BUILD_TYPE}")
 message(STATUS "ONNX Runtime support : ${ONNXRUNTIME_FOUND} (GPU=${USE_ONNX_GPU})")
 message(STATUS "OpenCV               : ${OpenCV_VERSION}")
 message(STATUS "Version              : ${__APP__VERSION__}")
-message(STATUS "Build RKNN app       : ${BUILD_RKNN_APP}")
 message(STATUS "TEST_MODE            : ${TEST_MODE}")
 message(STATUS "Backend imx500_udp   : ${PERCEIVE_BACKEND_IMX500_UDP}")
 message(STATUS "Backend hailo        : ${PERCEIVE_BACKEND_HAILO}")
+message(STATUS "Backend rknn         : ${PERCEIVE_BACKEND_RKNN}")
 message(STATUS "${Yellow}===================================================${ColourReset}")
 
 # ──────────────────────────────────────────────────────────────

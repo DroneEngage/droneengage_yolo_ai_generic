@@ -17,6 +17,9 @@
 #ifdef PERCEIVE_BACKEND_HAILO
 #include "backends/hailo/hailo_backend.hpp"
 #endif
+#ifdef PERCEIVE_BACKEND_RKNN
+#include "backends/rknn/rknn_backend.hpp"
+#endif
 
 using namespace de::perceive;
 
@@ -34,6 +37,9 @@ bool CPerceive_Main::init()
 #endif
 #ifdef PERCEIVE_BACKEND_HAILO
     supported_backends += "hailo, ";
+#endif
+#ifdef PERCEIVE_BACKEND_RKNN
+    supported_backends += "rknn, ";
 #endif
     if (supported_backends.size() >= 2) supported_backends.resize(supported_backends.size() - 2);
 
@@ -57,6 +63,9 @@ bool CPerceive_Main::init()
 #endif
 #ifdef PERCEIVE_BACKEND_HAILO
     backend_supported = backend_supported || (backend_name == "hailo");
+#endif
+#ifdef PERCEIVE_BACKEND_RKNN
+    backend_supported = backend_supported || (backend_name == "rknn");
 #endif
     if (!backend_supported)
     {
@@ -301,6 +310,13 @@ bool CPerceive_Main::init()
     if (backend_name == "hailo")
     {
         m_backend = &de::perceive::hailo::CHailoBackend::getInstance();
+    }
+    else
+#endif
+#ifdef PERCEIVE_BACKEND_RKNN
+    if (backend_name == "rknn")
+    {
+        m_backend = &de::perceive::rknn::CRknnBackend::getInstance();
     }
     else
 #endif

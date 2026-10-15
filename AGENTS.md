@@ -15,31 +15,33 @@ contract and `de_common` vendoring.
     ./build.sh                 # DEBUG (default; ONNX Runtime path)
     ./build_release.sh         # RELEASE
     ./build_ddebug.sh          # DEBUG + DDEBUG=ON
-    ./build_rknn.sh            # Build the RKNN (Rockchip NPU) app target
+    ./build_rknn.sh            # Build de_perceive with the 'rknn' backend
+                               # (PERCEIVE_BACKEND_ONNX=OFF, TEST_MODE=OFF)
     ./build_with_tests.sh      # DEBUG + BUILD_TESTS=ON
 
-Out-of-source in `build/`. Binaries: `bin/de_perceive` (ONNX backend),
-`bin/de_yolo_generic_rknn` (RKNN).
+Out-of-source in `build/`. One binary: `bin/de_perceive` — the config key
+`"backend"` selects onnx / imx500_udp / hailo / rknn.
 
 ### CMake options
 
 - `USE_ONNX_GPU` (default ON) — enable ONNX Runtime CUDA support.
 - `DDEBUG` (default OFF) — detailed debug.
 - `BUILD_TESTS` (default OFF) — build test binaries under `test/`.
-- `BUILD_RKNN_APP` (default ON) — build the separate RKNN app target
-  (`de_yolo_generic_rknn` from `src/main_rknn.cpp`).
-- `REQUIRE_RKNN_SDK` (default OFF) — fail the build when the RKNN SDK is
-  missing. Leave OFF to gracefully skip the RKNN target on non-Rockchip
-  hosts.
+- `REQUIRE_RKNN_SDK` (default OFF) — fail the build when the RKNN SDK
+  (`rknn_api.h` + `librknnrt`) is missing. Leave OFF to gracefully skip the
+  `rknn` backend on non-Rockchip hosts.
 - `TEST_MODE` (default ON on non-ARM hosts, OFF on aarch64/arm) — compile
-  out the `hailo` and `imx500_udp` backends so the module builds on x86
-  dev machines without the hardware pieces.
+  out the `hailo`, `imx500_udp` and `rknn` backends so the module builds on
+  x86 dev machines without the hardware pieces.
 - `PERCEIVE_BACKEND_IMX500_UDP` (default ON) — UDP-detection backend;
   portable (plain sockets), forced OFF by `TEST_MODE`.
 - `PERCEIVE_BACKEND_HAILO` / `REQUIRE_HAILO_RT` — the `hailo` backend is
   compiled when HailoRT (`hailo/hailort.hpp` + `libhailort`) is found and
   `TEST_MODE` is OFF; `REQUIRE_HAILO_RT=ON` makes a missing HailoRT a
   configure error.
+- `PERCEIVE_BACKEND_RKNN` (default ON) — the `rknn` backend is compiled
+  when the RKNN SDK is found and `TEST_MODE` is OFF;
+  `REQUIRE_RKNN_SDK=ON` makes a missing SDK a configure error.
 - Auto-increment build number from `.version` on RELEASE
   (MAJOR.MINOR.BUGFIX.BUILD). Bump via `MAJOR_VERSION`/`MINOR_VERSION`/
   `BUGFIX_VERSION` in `CMakeLists.txt`.
@@ -49,7 +51,7 @@ Out-of-source in `build/`. Binaries: `bin/de_perceive` (ONNX backend),
 ### Dependencies
 
 OpenCV 4+, Threads, ONNX Runtime (install via
-`./install_onnx_runtime.sh`), RKNN SDK for the RKNN target (optional,
+`./install_onnx_runtime.sh`), RKNN SDK for the `rknn` backend (optional,
 gated by `REQUIRE_RKNN_SDK`), HailoRT for the `hailo` backend
 (`sudo apt install hailort`, Raspberry Pi OS repo; optional, auto-detected).
 Models: `best.onnx`, `yolo11n.onnx`, `models/`; `yolov8s.hef` for Hailo
@@ -68,8 +70,8 @@ best-box pick anywhere. Backends
 implement `de::perceive::IPerceiveBackend` (`src/perceive/perceive_backend.hpp`,
 *observations out*, no image types); the module selects one with the
 required config key `"backend"`: `"onnx"`, `"imx500_udp"` (detections over
-UDP on `external_ai_feed_port`, no video/model), or `"hailo"` (when
-compiled in). Integration test:
+UDP on `external_ai_feed_port`, no video/model), `"hailo"`, or `"rknn"`
+(when compiled in). Integration test:
 `BUILD_TESTS=ON` then `make run_perceive_tests` (needs `models/yolo11n.onnx`);
 `test/test_perceive_hailo_obs` (NMS->obs builder) and
 `test/test_perceive_imx500_udp` (recorded UDP packet -> obs) run on x86.
@@ -80,15 +82,17 @@ On hosts whose `/usr/local` OpenCV needs a CUDA cmake config, pass
 
 - `de_perceive.config.module.json` — module config (ONNX backend,
   WebClient UI).
-- `de_yolo_ai_generic_rknn.config.module.json` — RKNN variant config.
+- `de_yolo_ai_generic_rknn.config.module.json` — RKNN variant config
+  (`"backend": "rknn"`; same `de_perceive` binary).
 - `de_perceive.config.local` — instance identity.
 
 ## Source layout & docs
 
-`src/` — `main.cpp` (ONNX entry), `main_rknn.cpp` (RKNN entry),
+`src/` — `main.cpp` (single entry; backend picked by config),
 `perceive/` (module + backend contract; `perceive/backends/onnx/`,
 `perceive/backends/imx500_udp/`, `perceive/backends/hailo/` —
-`hailo_nms_obs.hpp` is the Hailo-free obs builder used by x86 tests), `yolo_generic_rknn/`, `helpers/`, `de_common/`
+`hailo_nms_obs.hpp` is the Hailo-free obs builder used by x86 tests —
+and `perceive/backends/rknn/` for Rockchip NPU), `helpers/`, `de_common/`
 (vendored), `defines.hpp`, `version.hpp`. `test/` — tests (built when
 `BUILD_TESTS=ON`); `test_module.sh` runs the module standalone. `wiki/`
 — `messages-documentation.md`. `resources/`, `models/` — models/assets.

@@ -6,6 +6,7 @@ BUILD_TYPE="DEBUG"
 BUILD_DIR="build/rknn"
 JOBS="$(nproc)"
 REQUIRE_RKNN_SDK="OFF"
+BUILD_TESTS="OFF"
 
 usage() {
     echo "Usage: $0 [options]"
@@ -16,6 +17,7 @@ usage() {
     echo "  --clean             Remove build directory before configure"
     echo "  --jobs <N>          Parallel build jobs (default: nproc)"
     echo "  --require-rknn      Fail if RKNN SDK is not found"
+    echo "  --tests             Also build the test binaries (test_perceive_rknn_obs)"
     echo "  --help              Show this help"
 }
 
@@ -43,6 +45,10 @@ while [[ $# -gt 0 ]]; do
             REQUIRE_RKNN_SDK="ON"
             shift
             ;;
+        --tests)
+            BUILD_TESTS="ON"
+            shift
+            ;;
         --help|-h)
             usage
             exit 0
@@ -61,13 +67,20 @@ fi
 
 mkdir -p "$BUILD_DIR"
 
+# The RKNN build targets de_perceive with the 'rknn' backend. ONNX Runtime is
+# skipped entirely, so the onnx backend cannot be part of it.
 cmake -S . -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-    -DBUILD_RKNN_APP=ON \
+    -DPERCEIVE_BACKEND_RKNN=ON \
     -DREQUIRE_RKNN_SDK="$REQUIRE_RKNN_SDK" \
-    -DUSE_ONNX_GPU=OFF
+    -DPERCEIVE_BACKEND_ONNX=OFF \
+    -DTEST_MODE=OFF \
+    -DBUILD_TESTS="$BUILD_TESTS"
 
-cmake --build "$BUILD_DIR" --target de_yolo_generic_rknn -j"$JOBS"
+cmake --build "$BUILD_DIR" --target de_perceive -j"$JOBS"
+if [[ "$BUILD_TESTS" == "ON" ]]; then
+    cmake --build "$BUILD_DIR" --target test_perceive_rknn_obs -j"$JOBS"
+fi
 
 echo ""
-echo "RKNN build completed: bin/de_yolo_generic_rknn"
+echo "RKNN build completed: bin/de_perceive (backend: rknn)"
