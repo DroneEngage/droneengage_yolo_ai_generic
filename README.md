@@ -16,7 +16,7 @@ Its role is to act as a **Tracker/Recognition provider** that:
 - runs YOLO-based object detection/tracking,
 - publishes target location and tracker status messages back to the DroneEngage message bus.
 
-This module is designed to be protocol-compatible with the existing DroneEngage AI recognition flow and message types (`1076`, `1077`, `6546`).
+This module is designed to be protocol-compatible with the existing DroneEngage AI recognition flow: it accepts and answers the GCS-facing message types (`1076`, `1077`), and publishes per-frame observations (`6546`) intermodule only (perceiver -> de_comm); `6546` never reaches the GCS.
 
 ## Where It Fits in DroneEngage
 
