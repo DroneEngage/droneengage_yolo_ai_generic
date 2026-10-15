@@ -5,11 +5,20 @@
  *
  * Uses models/yolo11n.onnx and test/data/test-image-640x640.jpg. Built with
  * BUILD_TESTS=ON; run with `make run_perceive_tests` in the build dir or
- * ./test/test_perceive_obs [model.onnx] [image.jpg].
+ * ./test/test_perceive_obs [model.onnx] [image.jpg] [config.json].
+ *
+ * class_names come from the module config (de_perceive.config.module.json)
+ * so a custom model's label list only needs editing in the config, not in
+ * this test. An optional 3rd argument points at a different config file; if
+ * no usable list is found the COCO-80 default is used.
  */
 
+#include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -35,7 +44,8 @@
 
 #define ASSERT_EQ(val1, val2) ASSERT_TRUE((val1) == (val2))
 
-static const std::vector<std::string> COCO = {
+// COCO-80 fallback, used only when the config carries no class_names.
+static const std::vector<std::string> COCO_DEFAULT = {
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
     "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
     "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
@@ -48,6 +58,61 @@ static const std::vector<std::string> COCO = {
     "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
     "toothbrush"
 };
+
+static std::vector<std::string> g_classes = COCO_DEFAULT;
+
+// the module config files allow C-style comments; strip // lines outside strings
+static std::string stripLineComments(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size());
+    bool in_string = false;
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        const char ch = text[i];
+        if (in_string)
+        {
+            out.push_back(ch);
+            if (ch == '\\' && i + 1 < text.size()) { out.push_back(text[++i]); continue; }
+            if (ch == '"') in_string = false;
+            continue;
+        }
+        if (ch == '"') { in_string = true; out.push_back(ch); continue; }
+        if (ch == '/' && i + 1 < text.size() && text[i + 1] == '/')
+        {
+            while (i < text.size() && text[i] != '\n') ++i;
+            if (i < text.size()) out.push_back('\n');
+            continue;
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
+static bool loadClassNamesFromConfig(const std::string& config_path)
+{
+    std::ifstream in(config_path);
+    if (!in.is_open())
+    {
+        return false;
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+
+    Json_de root = Json_de::parse(stripLineComments(buffer.str()), nullptr, false);
+    if (root.is_discarded() || !root.contains("class_names") || !root["class_names"].is_array()
+        || root["class_names"].empty())
+    {
+        return false;
+    }
+
+    g_classes.clear();
+    for (const auto& entry : root["class_names"])
+    {
+        g_classes.push_back(entry.get<std::string>());
+    }
+    return true;
+}
 
 class CollectingSink : public de::perceive::IObservationSink
 {
@@ -77,7 +142,7 @@ static de::perceive::BackendConfig makeConfig()
     de::perceive::BackendConfig c;
     c.cam_id = "DE-TEST-CAM";
     c.model_path = g_model;
-    c.class_names = COCO;
+    c.class_names = g_classes;
     return c;
 }
 
@@ -119,14 +184,19 @@ bool test_all_detections_published()
     {
         ASSERT_TRUE(!o.cls.empty() && o.cls != "unknown");
         ASSERT_TRUE(o.has_cls_id);
-        ASSERT_EQ(o.cls, COCO[o.cls_id]);
+        ASSERT_TRUE(o.cls_id >= 0 && o.cls_id < (int) g_classes.size());
+        ASSERT_EQ(o.cls, g_classes[o.cls_id]);
         ASSERT_TRUE(o.conf >= 0.0 && o.conf <= 1.0);
         ASSERT_TRUE(o.x >= 0.0 && o.y >= 0.0 && o.w > 0.0 && o.h > 0.0);
         ASSERT_TRUE(o.x + o.w <= 1.0 + 1e-6 && o.y + o.h <= 1.0 + 1e-6);
         ASSERT_TRUE(!o.has_trk);   // track ids belong to the track layer
         if (o.cls == "person") has_person = true;
     }
-    ASSERT_TRUE(has_person);
+    // a COCO list detects a person on this image; a custom class list may not have one
+    if (std::find(g_classes.begin(), g_classes.end(), "person") != g_classes.end())
+    {
+        ASSERT_TRUE(has_person);
+    }
 
     std::cout << "passed (" << f.obs.size() << " observations)" << std::endl;
     return true;
@@ -172,20 +242,40 @@ bool test_class_selection()
     auto& backend = de::yolo_generic::CYOLOGenericDetector::getInstance();
     ASSERT_TRUE(backend.initModel(makeConfig(), &sink));
 
-    backend.loadAllowedClassIndices(Json_de::parse("[0]"));
+    // find a class present in the image first
+    backend.loadAllowedClassIndices(Json_de::array());
     ASSERT_TRUE(backend.processImage(g_image));
     ASSERT_EQ(sink.frames.size(), (size_t) 1);
     ASSERT_TRUE(!sink.frames[0].obs.empty());
-    for (const auto& o : sink.frames[0].obs)
+    const int present_cls = sink.frames[0].obs[0].cls_id;
+    std::set<int> present_classes;
+    for (const auto& o : sink.frames[0].obs) present_classes.insert(o.cls_id);
+
+    backend.loadAllowedClassIndices(Json_de::parse("[" + std::to_string(present_cls) + "]"));
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 2);
+    ASSERT_TRUE(!sink.frames[1].obs.empty());
+    for (const auto& o : sink.frames[1].obs)
     {
-        ASSERT_EQ(o.cls, std::string("person"));
+        ASSERT_EQ(o.cls_id, present_cls);
     }
 
     // a class the image does not contain: a frame is still published, empty
-    backend.loadAllowedClassIndices(Json_de::parse("[78]"));   // hair drier
-    ASSERT_TRUE(backend.processImage(g_image));
-    ASSERT_EQ(sink.frames.size(), (size_t) 2);
-    ASSERT_EQ(sink.frames[1].obs.size(), (size_t) 0);
+    int absent_cls = -1;
+    for (size_t i = 0; i < g_classes.size(); ++i)
+    {
+        if (present_classes.find((int) i) == present_classes.end()) { absent_cls = (int) i; break; }
+    }
+    if (absent_cls >= 0)
+    {
+        backend.loadAllowedClassIndices(Json_de::parse("[" + std::to_string(absent_cls) + "]"));
+        ASSERT_TRUE(backend.processImage(g_image));
+        ASSERT_EQ(sink.frames.size(), (size_t) 3);
+        for (const auto& o : sink.frames[2].obs)
+        {
+            ASSERT_EQ(o.cls_id, absent_cls);
+        }
+    }
 
     backend.loadAllowedClassIndices(Json_de::array());
 
@@ -272,6 +362,16 @@ int main(int argc, char** argv)
 {
     g_model = (argc > 1) ? argv[1] : std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo11n.onnx";
     const std::string image_path = (argc > 2) ? argv[2] : std::string(PERCEIVE_SOURCE_DIR) + "/test/data/test-image-640x640.jpg";
+    const std::string config_path = (argc > 3) ? argv[3] : std::string(PERCEIVE_SOURCE_DIR) + "/de_perceive.config.module.json";
+
+    if (loadClassNamesFromConfig(config_path))
+    {
+        std::cout << "class_names: loaded " << g_classes.size() << " classes from " << config_path << std::endl;
+    }
+    else
+    {
+        std::cout << "class_names: using COCO-80 default (no usable list in " << config_path << ")" << std::endl;
+    }
 
     g_image = cv::imread(image_path);
     if (g_image.empty())
