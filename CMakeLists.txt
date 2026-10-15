@@ -108,6 +108,7 @@ endif()
 option(TEST_MODE "Compile out the hailo + imx500_udp perceive backends" ${TEST_MODE_DEFAULT})
 option(PERCEIVE_BACKEND_ONNX "Build the onnx backend (needs ONNX Runtime)" ON)
 option(PERCEIVE_BACKEND_IMX500_UDP "Build the imx500_udp backend (UDP detections in, no video)" ON)
+option(PERCEIVE_BACKEND_HAILO "Build the hailo backend (auto-skipped when HailoRT is absent)" ON)
 option(REQUIRE_HAILO_RT "Fail build when HailoRT (hailo backend) is missing" OFF)
 
 # The RKNN build skips ONNX Runtime entirely, so the onnx backend cannot be
@@ -128,12 +129,14 @@ if(TEST_MODE)
     message(STATUS "${Yellow}TEST_MODE: hailo + imx500_udp backends compiled out.${ColourReset}")
 else()
     # imx500_udp is portable (plain UDP sockets); default ON.
-    # hailo compiles only when HailoRT headers+lib are present.
-    find_path(HAILORT_INCLUDE_DIR hailo/hailort.hpp)
-    find_library(HAILORT_LIBRARY NAMES hailort)
+    # hailo compiles only when HailoRT headers+lib are present; the
+    # PERCEIVE_BACKEND_HAILO switch can still force it off even then.
+    if(PERCEIVE_BACKEND_HAILO)
+        find_path(HAILORT_INCLUDE_DIR hailo/hailort.hpp)
+        find_library(HAILORT_LIBRARY NAMES hailort)
+    endif()
 
-    if(HAILORT_INCLUDE_DIR AND HAILORT_LIBRARY)
-        set(PERCEIVE_BACKEND_HAILO ON)
+    if(PERCEIVE_BACKEND_HAILO AND HAILORT_INCLUDE_DIR AND HAILORT_LIBRARY)
         message(STATUS "HailoRT found - 'hailo' backend enabled")
         message(STATUS "  Include: ${HAILORT_INCLUDE_DIR}")
         message(STATUS "  Lib:     ${HAILORT_LIBRARY}")
