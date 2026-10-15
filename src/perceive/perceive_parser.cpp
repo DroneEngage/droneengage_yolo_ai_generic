@@ -21,6 +21,10 @@ void CPerceive_Parser::parseCommand(Json_de& andruav_message, const char* full_m
         case TYPE_AndruavMessage_AI_Recognition_ACTION:
         {
             if (!cmd.contains("a") || !cmd["a"].is_number_integer()) return;
+            // MP-0214: 'c' scopes the command to one perceiver's cam_id
+            // (a unit may run several); absent = every perceiver
+            if (cmd.contains("c") && cmd["c"].is_string()
+                && cmd["c"].get<std::string>() != m_tracker_main.getCamId()) return;
 
             switch (cmd["a"].get<int>())
             {

@@ -468,7 +468,8 @@ void CPerceive_Main::setupCapabilities()
     if (!m_facade.setCapabilities({advert.dump()}))
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_
-                  << "capability advert rejected for ns perceive"
+                  << "capability advert rejected for ns "
+                  << de::perceive::perceiveNamespace(m_cam_id)
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return;
     }
@@ -479,7 +480,7 @@ void CPerceive_Main::setupCapabilities()
 void CPerceive_Main::publishPerceiveState()
 {
     m_facade.publishState(
-        "perceive",
+        de::perceive::perceiveNamespace(m_cam_id),
         de::perceive::perceiveStatePayload(
             m_cam_id,
             m_backend_name,

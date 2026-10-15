@@ -68,6 +68,11 @@ public:
         return m_overlay_target;
     }
 
+    inline const std::string& getCamId() const
+    {
+        return m_cam_id;
+    }
+
 private:
     void publishPerceiveState();
 
