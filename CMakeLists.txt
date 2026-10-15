@@ -253,8 +253,11 @@ target_link_libraries(de_perceive PRIVATE
 if(PERCEIVE_BACKEND_ONNX)
     target_link_libraries(de_perceive PRIVATE
         ${ONNXRUNTIME_LIBRARY}
-        ${ONNXRUNTIME_PROVIDERS_CUDA}
     )
+    # CPU-only ONNX installs (e.g. linux-aarch64) ship no providers_cuda lib
+    if(ONNXRUNTIME_PROVIDERS_CUDA)
+        target_link_libraries(de_perceive PRIVATE ${ONNXRUNTIME_PROVIDERS_CUDA})
+    endif()
 endif()
 
 # Critical for runtime library finding
@@ -386,10 +389,11 @@ if(BUILD_TESTS)
     message(STATUS "Building test binaries...")
 
 if(PERCEIVE_BACKEND_ONNX)
-    # Test CUDA binary
+    if(ONNXRUNTIME_PROVIDERS_CUDA)
+    # Test CUDA binary (only meaningful when the CUDA provider lib exists)
     add_executable(test_cuda test/test_cuda.cpp)
     target_include_directories(test_cuda PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
-    target_link_libraries(test_cuda PRIVATE 
+    target_link_libraries(test_cuda PRIVATE
         ${ONNXRUNTIME_LIBRARY}
         ${ONNXRUNTIME_PROVIDERS_CUDA}
     )
@@ -398,6 +402,7 @@ if(PERCEIVE_BACKEND_ONNX)
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
         BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
     )
+    endif()
     
     # Check version binary
     add_executable(check_version test/check_version.cpp)
@@ -428,10 +433,12 @@ if(PERCEIVE_BACKEND_ONNX)
     )
     target_link_libraries(test_perceive_obs PRIVATE
         ${ONNXRUNTIME_LIBRARY}
-        ${ONNXRUNTIME_PROVIDERS_CUDA}
         ${OpenCV_LIBS}
         Threads::Threads
     )
+    if(ONNXRUNTIME_PROVIDERS_CUDA)
+        target_link_libraries(test_perceive_obs PRIVATE ${ONNXRUNTIME_PROVIDERS_CUDA})
+    endif()
     set_target_properties(test_perceive_obs PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
         BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
