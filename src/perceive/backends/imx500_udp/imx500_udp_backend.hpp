@@ -79,8 +79,19 @@ private:
     int m_overlay_frames_between_updates = 5;
     uint64_t m_overlay_send_counter = 0;
 
+    // MP-0215: the class filter is written on the bus thread
+    // (perceive.configure / 1076 SEARCH) while processDetection reads it
+    // on the receiver thread - every access goes through the mutex
+    bool classIndexAllowed(const size_t class_index) const
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        return m_allowed_class_indices.empty()
+            || m_allowed_class_indices.count(class_index) > 0;
+    }
+
     std::vector<std::string> m_class_names;
     std::set<size_t> m_allowed_class_indices;
+    mutable std::mutex m_allowed_class_indices_mutex;
 };
 
 }

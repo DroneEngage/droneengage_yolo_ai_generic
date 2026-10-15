@@ -13,6 +13,7 @@
  */
 
 #include <set>
+#include <mutex>
 #include <vector>
 #include <chrono>
 #include <opencv2/opencv.hpp>
@@ -91,7 +92,19 @@ private:
     std::string m_output_video_device;
     std::string m_model_path;
     std::vector<std::string> m_class_names;
+
+    // MP-0215: the class filter is written on the bus thread
+    // (perceive.configure / 1076 SEARCH) while postprocess reads it on
+    // the inference thread - every access goes through the mutex
+    bool classIndexAllowed(const size_t class_index) const
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        return m_allowed_class_indices.empty()
+            || m_allowed_class_indices.count(class_index) > 0;
+    }
+
     std::set<size_t> m_allowed_class_indices;
+    mutable std::mutex m_allowed_class_indices_mutex;
 
     cv::VideoCapture m_video_capture;
     cv::VideoWriter m_video_writer;

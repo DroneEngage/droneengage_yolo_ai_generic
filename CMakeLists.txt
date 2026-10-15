@@ -476,6 +476,22 @@ endif() # PERCEIVE_BACKEND_RKNN
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
     )
 
+    # MP-0215: the perceive advert + configure/restore contract (pure -
+    # no backend, no ONNX)
+    add_executable(test_perceive_capabilities
+        test/test_perceive_capabilities.cpp
+        src/de_common/de_databus/cap_schema.cpp
+    )
+    target_include_directories(test_perceive_capabilities PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(test_perceive_capabilities PRIVATE
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+    set_target_properties(test_perceive_capabilities PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+    )
+
     message(STATUS "Test binaries will be built in test/ directory")
 endif()
 

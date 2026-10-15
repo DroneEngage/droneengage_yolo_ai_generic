@@ -55,7 +55,10 @@ bool CRknnBackend::initModel(const de::perceive::BackendConfig& config, de::perc
     m_overlay_shapes_drawn = false;
     m_track_process_counter = 0;
     m_overlay_counter = 0;
-    m_allowed_class_indices.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        m_allowed_class_indices.clear();
+    }
 
     auto read_env_flag = [](const char* env_name) -> bool
     {
@@ -333,20 +336,21 @@ Json_de CRknnBackend::buildOverlayDetections(const std::vector<Json_de>& detecti
 
 void CRknnBackend::loadAllowedClassIndices(const Json_de& json_array)
 {
-    m_allowed_class_indices.clear();
+    std::set<size_t> allowed_class_indices;
 
-    if (!json_array.is_array())
+    if (json_array.is_array())
     {
-        return;
-    }
-
-    for (const auto& element : json_array)
-    {
-        if (element.is_number_integer())
+        for (const auto& element : json_array)
         {
-            m_allowed_class_indices.insert(element.get<size_t>());
+            if (element.is_number_integer())
+            {
+                allowed_class_indices.insert(element.get<size_t>());
+            }
         }
     }
+
+    std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+    m_allowed_class_indices = std::move(allowed_class_indices);
 }
 
 /**
@@ -946,8 +950,7 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                             continue;
                         }
 
-                        if (!m_allowed_class_indices.empty() &&
-                            m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
+                        if (!classIndexAllowed(static_cast<size_t>(best_class)))
                         {
                             continue;
                         }
@@ -1018,8 +1021,7 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                         continue;
                     }
 
-                    if (!m_allowed_class_indices.empty() &&
-                        m_allowed_class_indices.find(static_cast<size_t>(class_id)) == m_allowed_class_indices.end())
+                    if (!classIndexAllowed(static_cast<size_t>(class_id)))
                     {
                         continue;
                     }
@@ -1173,8 +1175,7 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                     continue;
                 }
 
-                if (!m_allowed_class_indices.empty() &&
-                    m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
+                if (!classIndexAllowed(static_cast<size_t>(best_class)))
                 {
                     continue;
                 }
@@ -1317,8 +1318,7 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                     continue;
                 }
 
-                if (!m_allowed_class_indices.empty() &&
-                    m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
+                if (!classIndexAllowed(static_cast<size_t>(best_class)))
                 {
                     continue;
                 }
@@ -1405,8 +1405,7 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                 continue;
             }
 
-            if (!m_allowed_class_indices.empty() &&
-                m_allowed_class_indices.find(static_cast<size_t>(best_class)) == m_allowed_class_indices.end())
+            if (!classIndexAllowed(static_cast<size_t>(best_class)))
             {
                 continue;
             }

@@ -1,4 +1,5 @@
 #include <iostream>
+#include "../defines.hpp"
 #include "../helpers/colors.hpp"
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/configFile.hpp"
@@ -279,6 +280,12 @@ bool CPerceive_Main::init()
     }
     m_tracking_sink.configure(track_config);
 
+    // MP-0215: the config-file values are the unit default that a
+    // perceive.restore returns to after a mission/operator override
+    m_track_config = track_config;
+    m_default_min_conf = track_config.min_conf;
+    m_active_min_conf = track_config.min_conf;
+
     std::cout << _LOG_CONSOLE_BOLD_TEXT
               << "track: confirm_hits=" << _INFO_CONSOLE_BOLD_TEXT << track_config.confirm_hits
               << _LOG_CONSOLE_BOLD_TEXT << " max_misses=" << _INFO_CONSOLE_BOLD_TEXT << track_config.max_misses
@@ -344,6 +351,8 @@ bool CPerceive_Main::init()
         enableTracking();
         Json_de empty_indices = Json_de::array();
         startTrackingObjects(empty_indices);
+        m_default_detecting = true;
+        m_detecting = true;
     }
 
     return true;
@@ -449,10 +458,222 @@ void CPerceive_Main::enableTracking()
 }
 
 /**
+ * MP-0215: apply a perceive.configure payload. `classes` is the wire
+ * label array (already schema-validated on the invoke path, raw on the
+ * event path): an empty list pauses reporting — "perceive nothing" —
+ * while a non-empty list restricts the backend filter and runs
+ * detection. min_conf is applied to the track gate only when present.
+ * Serializes against the event path and the live-state read on
+ * m_perceive_config_mutex; the backend filter update itself is guarded
+ * inside each backend (the bus thread writes while inference reads).
+ */
+bool CPerceive_Main::applyPerceiveOverride(const Json_de& classes, const bool has_min_conf,
+                                           const double min_conf, std::string& err)
+{
+    Json_de indices;
+    if (!de::perceive::perceiveLabelsToIndices(classes, m_class_names, indices, err))
+    {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+
+        if (m_backend == nullptr)
+        {
+            err = "backend not ready";
+            return false;
+        }
+
+        if (has_min_conf)
+        {
+            m_track_config.min_conf = min_conf;
+            m_tracking_sink.configure(m_track_config);
+            m_active_min_conf = min_conf;
+        }
+
+        if (indices.empty())
+        {
+            m_backend->pause();
+            m_tracking_sink.reset();
+            m_detecting = false;
+            m_active_classes.clear();
+        }
+        else
+        {
+            m_backend->loadAllowedClassIndices(indices);
+            m_backend->detect();
+            m_detecting = true;
+            m_active_classes = classes.get<std::vector<std::string>>();
+        }
+    }
+
+    publishPerceiveState();
+    return true;
+}
+
+/**
+ * MP-0215: perceive.restore — return to the unit default captured at
+ * init: every advertised class, the config-file confidence gate and the
+ * startup detecting state.
+ */
+void CPerceive_Main::restorePerceiveDefault()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+
+        if (m_backend == nullptr) return;
+
+        m_track_config.min_conf = m_default_min_conf;
+        m_tracking_sink.configure(m_track_config);
+        m_backend->loadAllowedClassIndices(Json_de::array());
+
+        if (m_default_detecting)
+        {
+            m_backend->detect();
+        }
+        else
+        {
+            m_backend->pause();
+            m_tracking_sink.reset();
+        }
+
+        m_detecting = m_default_detecting;
+        m_active_classes.clear();
+        m_active_min_conf = m_default_min_conf;
+    }
+
+    publishPerceiveState();
+}
+
+/**
+ * The applied record, returned as the CAPABILITY_RESULT data of
+ * configure/restore.
+ */
+Json_de CPerceive_Main::perceiveLiveRecord() const
+{
+    std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+
+    return Json_de::object(
+        {{"cam_id", m_cam_id},
+         {"detecting", m_detecting},
+         {"classes", m_active_classes},
+         {"min_conf", m_active_min_conf}});
+}
+
+/**
+ * MP-0215: CAPABILITY_INVOKE handler (worker thread). Params arrive
+ * already validated against the advert with defaults filled.
+ */
+Json_de CPerceive_Main::onCapabilityInvoke(const std::string& id, const std::string& ns,
+                                           const std::string& act, const Json_de& params,
+                                           std::string& err)
+{
+    UNUSED(id);
+
+    // a cam pin naming another camera is a routing error - the resolved
+    // namespace should have filtered it before the invoke reached us
+    if (params.contains("cam") && params["cam"].is_string()
+        && !params["cam"].get<std::string>().empty()
+        && params["cam"].get<std::string>() != m_cam_id)
+    {
+        err = "cam '" + params["cam"].get<std::string>() +
+              "' is not this perceiver (" + m_cam_id + ")";
+        return Json_de::object();
+    }
+
+    if (act == "configure")
+    {
+        if (!applyPerceiveOverride(params.value("classes", Json_de::array()),
+                                   params.contains("min_conf") && params["min_conf"].is_number(),
+                                   params.value("min_conf", 0.0),
+                                   err))
+        {
+            return Json_de::object();
+        }
+        return perceiveLiveRecord();
+    }
+
+    if (act == "restore")
+    {
+        restorePerceiveDefault();
+        return perceiveLiveRecord();
+    }
+
+    err = "unknown action " + ns + "." + act;
+    return Json_de::object();
+}
+
+/**
+ * MP-0215: consume a Sync_EventFire {d:"perceive.<verb>", ed?, n?} — the
+ * operator panel's 1086 fire forwarded by de_comm to this namespace's
+ * owner. The bare "perceive" namespace and this perceiver's own
+ * perceive_<cam_id> both address us; every other name (facts, another
+ * member's namespace, unknown verbs) is ignored. Runs on the receive
+ * thread — quick paths only.
+ */
+void CPerceive_Main::onEventCommand(const Json_de& cmd)
+{
+    if (!cmd.contains("d") || !cmd["d"].is_string()) return;
+
+    const std::string d = cmd["d"].get<std::string>();
+    const std::string::size_type dot = d.find('.');
+    if (dot == std::string::npos) return;
+
+    const std::string ns = d.substr(0, dot);
+    const std::string verb = d.substr(dot + 1);
+    if (ns != "perceive" && ns != de::perceive::perceiveNamespace(m_cam_id)) return;
+    if (verb != "configure" && verb != "restore") return;
+
+    // nonce dedupe: drop re-deliveries of the same fire
+    if (cmd.contains("n") && cmd["n"].is_string())
+    {
+        const std::string nonce = cmd["n"].get<std::string>();
+        if (m_inbound_nonces.seen(nonce)) return;
+        m_inbound_nonces.add(nonce);
+    }
+
+    Json_de payload = Json_de::object();
+    if (cmd.contains("ed") && cmd["ed"].is_object()) payload = cmd["ed"];
+    else if (cmd.contains("m") && cmd["m"].is_object()) payload = cmd["m"];
+
+    if (payload.contains("cam") && payload["cam"].is_string()
+        && !payload["cam"].get<std::string>().empty()
+        && payload["cam"].get<std::string>() != m_cam_id)
+    {
+        return;
+    }
+
+    if (verb == "restore")
+    {
+        restorePerceiveDefault();
+        return;
+    }
+
+    if (!payload.contains("classes") || !payload["classes"].is_array())
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "perceive.configure event ignored: "
+                  << "payload has no classes array" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return;
+    }
+
+    const bool has_min_conf = payload.contains("min_conf") && payload["min_conf"].is_number();
+    std::string err;
+    if (!applyPerceiveOverride(payload["classes"], has_min_conf,
+                               has_min_conf ? payload["min_conf"].get<double>() : 0.0, err))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "perceive.configure event rejected: "
+                  << _INFO_CONSOLE_TEXT << err << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+}
+
+/**
  * Registers the "perceive" capability advert {cam_id, backend, classes[],
- * fps, hfov} — the de.cap/1 replacement for the dropped 1077 class list —
- * and publishes the same record as live state. Called from initDEModule
- * after defineModule, before registration, so the advert hash rides the ID.
+ * fps, hfov, detecting, active_classes[], min_conf} plus the
+ * configure/restore actions (MP-0215) — the de.cap/1 replacement for the
+ * dropped 1077 class list — and publishes the same record as live state.
+ * Called from initDEModule after defineModule, before registration, so
+ * the advert hash rides the ID.
  */
 void CPerceive_Main::setupCapabilities()
 {
@@ -463,7 +684,9 @@ void CPerceive_Main::setupCapabilities()
         m_cam_id,
         m_class_names,
         m_perceive_fps,
-        m_perceive_hfov);
+        m_perceive_hfov,
+        m_default_detecting,
+        m_default_min_conf);
 
     if (!m_facade.setCapabilities({advert.dump()}))
     {
@@ -474,11 +697,28 @@ void CPerceive_Main::setupCapabilities()
         return;
     }
 
+    m_facade.onInvoke([this](const std::string& id, const std::string& ns,
+                             const std::string& act, const Json_de& params,
+                             std::string& err) -> Json_de
+    {
+        return onCapabilityInvoke(id, ns, act, params, err);
+    });
+
     publishPerceiveState();
 }
 
 void CPerceive_Main::publishPerceiveState()
 {
+    std::vector<std::string> active_classes;
+    double active_min_conf;
+    bool detecting;
+    {
+        std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+        active_classes = m_active_classes;
+        active_min_conf = m_active_min_conf;
+        detecting = m_detecting;
+    }
+
     m_facade.publishState(
         de::perceive::perceiveNamespace(m_cam_id),
         de::perceive::perceiveStatePayload(
@@ -486,6 +726,9 @@ void CPerceive_Main::publishPerceiveState()
             m_backend_name,
             m_class_names,
             m_perceive_fps,
-            m_perceive_hfov),
+            m_perceive_hfov,
+            detecting,
+            active_classes,
+            active_min_conf),
         true);
 }

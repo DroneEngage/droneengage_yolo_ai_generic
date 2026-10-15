@@ -61,6 +61,15 @@ void CPerceive_Parser::parseCommand(Json_de& andruav_message, const char* full_m
             }
         }
         break;
+
+        case TYPE_AndruavMessage_Sync_EventFire:
+        {
+            // MP-0215: perceive.configure / perceive.restore commands -
+            // the operator panel's 1086 fire forwarded to this namespace's
+            // owner. Never blocks the receive thread.
+            m_tracker_main.onEventCommand(cmd);
+        }
+        break;
     }
 }
 

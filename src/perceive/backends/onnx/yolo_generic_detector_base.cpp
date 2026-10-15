@@ -313,23 +313,26 @@ Json_de CYOLOGenericDetectorBase::buildOverlayDetections(const std::vector<Json_
 
 void CYOLOGenericDetectorBase::loadAllowedClassIndices(const Json_de& json_array)
 {
-    m_allowed_class_indices.clear();
+    std::set<size_t> allowed_class_indices;
 
-    if (!json_array.is_array())
+    if (json_array.is_array())
     {
-        return;
-    }
-
-    for (const auto& element : json_array)
-    {
-        if (element.is_number_integer())
+        for (const auto& element : json_array)
         {
-            m_allowed_class_indices.insert(element.get<size_t>());
+            if (element.is_number_integer())
+            {
+                allowed_class_indices.insert(element.get<size_t>());
+            }
         }
     }
 
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        m_allowed_class_indices = allowed_class_indices;
+    }
+
     #ifdef DEBUG
-    std::cout << _INFO_CONSOLE_BOLD_TEXT << "Loaded " << m_allowed_class_indices.size() 
+    std::cout << _INFO_CONSOLE_BOLD_TEXT << "Loaded " << allowed_class_indices.size()
               << " allowed class indices" << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
 }

@@ -77,7 +77,10 @@ bool CHailoBackend::init(const de::perceive::BackendConfig& config, de::perceive
     m_is_detection_active = false;
     m_object_found = false;
     m_overlay_shapes_drawn = false;
-    m_allowed_class_indices.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        m_allowed_class_indices.clear();
+    }
 
     return true;
 }
@@ -134,11 +137,11 @@ void CHailoBackend::clearCameraOverlayShapes()
 
 void CHailoBackend::loadAllowedClassIndices(const Json_de& json_array)
 {
-    m_allowed_class_indices.clear();
+    std::set<size_t> allowed_class_indices;
     if (json_array.is_array()) {
         for (const auto& item : json_array) {
             if (item.is_number_integer()) {
-                m_allowed_class_indices.insert(item.get<size_t>());
+                allowed_class_indices.insert(item.get<size_t>());
             } else {
                 std::cerr << "Warning: Non-integer value found in class index list. Skipping." << std::endl;
             }
@@ -146,6 +149,9 @@ void CHailoBackend::loadAllowedClassIndices(const Json_de& json_array)
     } else {
         std::cerr << "Error: Provided JSON for class indices is not an array." << std::endl;
     }
+
+    std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+    m_allowed_class_indices = std::move(allowed_class_indices);
 }
 
 void CHailoBackend::publishOverlay(Json_de& overlay_list, const int best_overlay_index, const uint64_t frame_counter)
@@ -375,8 +381,9 @@ int CHailoBackend::run()
 
                 std::vector<HailoNmsDetection> detections;
                 std::string parse_err;
+                const std::set<size_t> allowed_class_indices = allowedClassIndices();
                 if (!parseHailoNmsOutput(out.data, nms_output_byte_size, num_classes,
-                                         m_allowed_class_indices, m_confidence_threshold,
+                                         allowed_class_indices, m_confidence_threshold,
                                          detections, parse_err)) {
                     std::cerr << "Error: " << parse_err << std::endl;
                     break;

@@ -1,0 +1,174 @@
+/**
+ * @file test_perceive_capabilities.cpp
+ * @brief unit test for the perceive capability advert + the MP-0215
+ *        configure/restore contract (perceive_capabilities.hpp) - the
+ *        pure builders a de.cap/1 invoke validates against, exercised
+ *        here without a backend. No ONNX, no camera.
+ *
+ * Built with BUILD_TESTS=ON; run ./test/test_perceive_capabilities.
+ */
+
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "../src/perceive/perceive_capabilities.hpp"
+
+#define ASSERT_TRUE(condition) \
+    do { \
+        if (!(condition)) { \
+            std::cerr << "ASSERTION FAILED: " << #condition << " at line " << __LINE__ << std::endl; \
+            return false; \
+        } \
+    } while(0)
+
+static const std::vector<std::string> CLASSES = {"person", "car", "dog"};
+
+static Json_de buildAdvert(const std::string& cam_id = "rgb")
+{
+    return de::perceive::buildPerceiveAdvert(
+        "de_perceive", "1.0.0", "onnx", cam_id, CLASSES,
+        5.0, 62.0, false, 0.25);
+}
+
+bool test_namespace_naming()
+{
+    std::cout << "Testing: perceive_<cam_id> namespace naming..." << std::endl;
+
+    ASSERT_TRUE(de::perceive::perceiveNamespace("") == "perceive");
+    ASSERT_TRUE(de::perceive::perceiveNamespace("rgb") == "perceive_rgb");
+    ASSERT_TRUE(de::perceive::perceiveNamespace("IR-Cam.1") == "perceive_ir_cam_1");
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_advert_validates()
+{
+    std::cout << "Testing: advert passes capValidateAdvert..." << std::endl;
+
+    const Json_de advert = buildAdvert();
+    std::string err;
+    ASSERT_TRUE(de::comm::capValidateAdvert(advert, err));
+    if (!err.empty()) std::cerr << err << std::endl;
+
+    ASSERT_TRUE(advert.value("ns", "") == "perceive_rgb");
+    ASSERT_TRUE(advert["actions"].contains("configure"));
+    ASSERT_TRUE(advert["actions"].contains("restore"));
+    ASSERT_TRUE(advert["state"].contains("classes"));
+    ASSERT_TRUE(advert["state"].contains("detecting"));
+    ASSERT_TRUE(advert["state"].contains("active_classes"));
+    ASSERT_TRUE(advert["state"].contains("min_conf"));
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_configure_params()
+{
+    std::cout << "Testing: configure params validate against the advert..." << std::endl;
+
+    const Json_de advert = buildAdvert();
+    const Json_de& schema = advert["actions"]["configure"]["params"];
+    Json_de filled;
+
+    // the mission-step payload: labels + confidence + cam pin
+    ASSERT_TRUE(de::comm::capCheckParams(schema,
+        Json_de{{"classes", {"person"}}, {"min_conf", 0.6}, {"cam", "rgb"}},
+        filled).empty());
+    ASSERT_TRUE(filled.contains("classes") && filled["classes"].is_array());
+
+    // classes is required
+    ASSERT_TRUE(!de::comm::capCheckParams(schema, Json_de{{"min_conf", 0.6}},
+        filled).empty());
+
+    // empty classes is legal ("perceive nothing")
+    ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"classes", Json_de::array()}},
+        filled).empty());
+
+    // bad types rejected
+    ASSERT_TRUE(!de::comm::capCheckParams(schema, Json_de{{"classes", "person"}},
+        filled).empty());
+    ASSERT_TRUE(!de::comm::capCheckParams(schema,
+        Json_de{{"classes", {1, 2}}}, filled).empty());
+    ASSERT_TRUE(!de::comm::capCheckParams(schema,
+        Json_de{{"classes", {"person"}}, {"min_conf", 1.5}}, filled).empty());
+    ASSERT_TRUE(!de::comm::capCheckParams(schema,
+        Json_de{{"classes", {"person"}}, {"bogus", 1}}, filled).empty());
+
+    // restore takes no required params
+    const Json_de& restore_schema = advert["actions"]["restore"]["params"];
+    ASSERT_TRUE(de::comm::capCheckParams(restore_schema, Json_de::object(), filled).empty());
+    ASSERT_TRUE(de::comm::capCheckParams(restore_schema, Json_de{{"cam", "rgb"}}, filled).empty());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_labels_to_indices()
+{
+    std::cout << "Testing: labels -> class indices..." << std::endl;
+
+    Json_de indices;
+    std::string err;
+
+    ASSERT_TRUE(de::perceive::perceiveLabelsToIndices(
+        Json_de{"person", "dog"}, CLASSES, indices, err));
+    ASSERT_TRUE(indices.size() == 2);
+    ASSERT_TRUE(indices[0].get<size_t>() == 0);
+    ASSERT_TRUE(indices[1].get<size_t>() == 2);
+
+    // empty = every class
+    ASSERT_TRUE(de::perceive::perceiveLabelsToIndices(Json_de::array(), CLASSES, indices, err));
+    ASSERT_TRUE(indices.empty());
+
+    // unknown label rejected, naming it
+    ASSERT_TRUE(!de::perceive::perceiveLabelsToIndices(Json_de{"person", "bicycle"},
+        CLASSES, indices, err));
+    ASSERT_TRUE(err.find("bicycle") != std::string::npos);
+
+    // non-string entries rejected
+    ASSERT_TRUE(!de::perceive::perceiveLabelsToIndices(Json_de{3}, CLASSES, indices, err));
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_state_payload()
+{
+    std::cout << "Testing: live-state payload shape..." << std::endl;
+
+    const Json_de state = de::perceive::perceiveStatePayload(
+        "rgb", "onnx", CLASSES, 5.0, 62.0, true, {"person"}, 0.6);
+
+    ASSERT_TRUE(state.value("cam_id", "") == "rgb");
+    ASSERT_TRUE(state.value("backend", "") == "onnx");
+    ASSERT_TRUE(state.value("detecting", false) == true);
+    ASSERT_TRUE(state["active_classes"].size() == 1);
+    ASSERT_TRUE(state["active_classes"][0] == "person");
+    ASSERT_TRUE(state.value("min_conf", 0.0) == 0.6);
+    ASSERT_TRUE(state["classes"].size() == 3);   // vocabulary, not the filter
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+int main()
+{
+    bool ok = true;
+
+    ok &= test_namespace_naming();
+    ok &= test_advert_validates();
+    ok &= test_configure_params();
+    ok &= test_labels_to_indices();
+    ok &= test_state_payload();
+
+    if (ok)
+    {
+        std::cout << std::endl << "ALL TESTS PASSED" << std::endl;
+        return 0;
+    }
+
+    std::cout << std::endl << "TESTS FAILED" << std::endl;
+    return 1;
+}

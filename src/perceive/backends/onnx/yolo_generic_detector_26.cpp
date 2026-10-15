@@ -70,7 +70,7 @@ std::vector<Json_de> CYOLOGenericDetector26::postprocessOutput(OrtValue** output
             int class_id = static_cast<int>(output_data[i * 6 + 5]);
 
             if (confidence < m_confidence_threshold) continue;
-            if (!m_allowed_class_indices.empty() && (m_allowed_class_indices.count(class_id) == 0)) continue;
+            if (!classIndexAllowed(static_cast<size_t>(class_id))) continue;
 
             // Scale to original image size
             int x = static_cast<int>(x1 * original_width / static_cast<float>(m_input_width));

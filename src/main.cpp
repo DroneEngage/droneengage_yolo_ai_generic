@@ -24,7 +24,11 @@ std::string localConfigName = "de_perceive.config.local";
 
 using Json_de = nlohmann::json;
 
-#define MESSAGE_FILTER {TYPE_AndruavMessage_AI_Recognition_ACTION}
+// MP-0215: Sync_EventFire carries the operator's perceive.configure /
+// perceive.restore commands (1086 fire forwarded to the namespace owner);
+// CAPABILITY_INVOKE (6543) is added by setCapabilities.
+#define MESSAGE_FILTER {TYPE_AndruavMessage_AI_Recognition_ACTION, \
+                        TYPE_AndruavMessage_Sync_EventFire}
 
 std::time_t instance_time_stamp;
 

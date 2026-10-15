@@ -77,7 +77,7 @@ std::vector<Json_de> CYOLOGenericDetector::postprocessOutput(OrtValue** outputs,
 
             if (score < m_confidence_threshold) continue;
             const int class_idx = class_id_point.x;
-            if (!m_allowed_class_indices.empty() && (m_allowed_class_indices.count(class_idx) == 0)) continue;
+            if (!classIndexAllowed(static_cast<size_t>(class_idx))) continue;
 
             const float cx = output_transposed.at<float>(i, 0);
             const float cy = output_transposed.at<float>(i, 1);

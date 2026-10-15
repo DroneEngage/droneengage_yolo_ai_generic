@@ -27,7 +27,10 @@ bool CImx500UdpBackend::init(const de::perceive::BackendConfig& config, de::perc
     m_object_found = false;
     m_overlay_shapes_drawn = false;
     m_overlay_send_counter = 0;
-    m_allowed_class_indices.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        m_allowed_class_indices.clear();
+    }
 
     try
     {
@@ -117,29 +120,29 @@ void CImx500UdpBackend::clearCameraOverlayShapes()
 
 void CImx500UdpBackend::loadAllowedClassIndices(const Json_de& json_array)
 {
-    m_allowed_class_indices.clear();
+    std::set<size_t> allowed_class_indices;
 
-    if (!json_array.is_array())
+    if (json_array.is_array())
     {
-        return;
-    }
-
-    for (const auto& element : json_array)
-    {
-        if (element.is_number_integer())
+        for (const auto& element : json_array)
         {
-            m_allowed_class_indices.insert(element.get<size_t>());
+            if (element.is_number_integer())
+            {
+                allowed_class_indices.insert(element.get<size_t>());
+            }
         }
     }
+
+    std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+    m_allowed_class_indices = std::move(allowed_class_indices);
 }
 
 void CImx500UdpBackend::processDetection(const ParsedDetection& detection)
 {
     if (m_sink == nullptr || !m_is_detection_active) return;
 
-    // Class filter (1076 SEARCH): empty list = every class.
-    if (!m_allowed_class_indices.empty() &&
-        m_allowed_class_indices.find((size_t) detection.category) == m_allowed_class_indices.end())
+    // Class filter: empty list = every class.
+    if (!classIndexAllowed(static_cast<size_t>(detection.category)))
     {
         return;
     }

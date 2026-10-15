@@ -12,6 +12,7 @@
  */
 
 #include <set>
+#include <mutex>
 #include <atomic>
 
 #include "../../perceive_backend.hpp"
@@ -67,7 +68,17 @@ private:
     std::string m_hef_model_path;
     std::vector<std::string> m_class_names;
 
+    // MP-0215: the class filter is written on the bus thread
+    // (perceive.configure / 1076 SEARCH) while the inference loop reads
+    // it - take a mutex-guarded snapshot instead of sharing the set
+    std::set<size_t> allowedClassIndices() const
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        return m_allowed_class_indices;
+    }
+
     std::set<size_t> m_allowed_class_indices;
+    mutable std::mutex m_allowed_class_indices_mutex;
 
     float m_confidence_threshold = 0.5f;
     float m_nms_iou_threshold = 0.45f;

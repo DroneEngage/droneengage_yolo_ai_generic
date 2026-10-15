@@ -7,9 +7,14 @@
  * de_common's capValidateAdvert in a unit test.
  *
  * The advert carries the per-camera perception record
- * {backend, classes[], cam_id, fps, hfov} as declared state defaults;
- * the same payload is republished as live state. It replaces the
- * legacy AI_Recognition_STATUS class-list reply.
+ * {backend, classes[], cam_id, fps, hfov, detecting, active_classes[],
+ * min_conf} as declared state defaults; the same payload is republished
+ * as live state. It replaces the legacy AI_Recognition_STATUS
+ * class-list reply.
+ *
+ * MP-0215: the actions configure/restore are the runtime perception
+ * override a mission's `perceive` step (CAPABILITY_INVOKE) or the
+ * operator panel (Sync_EventFire command) issues.
  */
 
 #include <string>
@@ -53,7 +58,9 @@ inline nlohmann::json buildPerceiveAdvert (
     const std::string& cam_id,
     const std::vector<std::string>& classes,
     const double fps,
-    const double hfov)
+    const double hfov,
+    const bool detecting,
+    const double min_conf)
 {
   using Json_de = nlohmann::json;
 
@@ -62,6 +69,47 @@ inline nlohmann::json buildPerceiveAdvert (
        {"ns", perceiveNamespace(cam_id)},
        {"module", module},
        {"ver", version},
+       {"actions",
+        Json_de::object(
+            {{"configure",
+              Json_de::object(
+                  {{"desc", "apply a runtime perception override: restrict the "
+                            "reported classes to the given labels and optionally "
+                            "set the confidence gate; an empty classes list "
+                            "pauses reporting (perceive nothing)"},
+                   {"params",
+                    Json_de::object(
+                        {{"classes",
+                          Json_de::object(
+                              {{"type", "array"},
+                               {"items", Json_de::object({{"type", "string"}})},
+                               {"desc", "class labels to report; empty = perceive nothing"}})},
+                         {"min_conf",
+                          Json_de::object(
+                              {{"type", "number"},
+                               {"min", 0.0},
+                               {"max", 1.0},
+                               {"optional", true},
+                               {"desc", "track confidence gate; absent keeps the current value"}})},
+                         {"cam",
+                          Json_de::object(
+                              {{"type", "string"},
+                               {"optional", true},
+                               {"desc", "cam_id routing hint; must match this perceiver when present"}})}})},
+                   {"timeout_s", 10}})},
+             {"restore",
+              Json_de::object(
+                  {{"desc", "restore the unit default: every class, the "
+                            "configured confidence gate, the startup "
+                            "detecting state"},
+                   {"params",
+                    Json_de::object(
+                        {{"cam",
+                          Json_de::object(
+                              {{"type", "string"},
+                               {"optional", true},
+                               {"desc", "cam_id routing hint; must match this perceiver when present"}})}})},
+                   {"timeout_s", 10}})}})},
        {"state",
         Json_de::object(
             {{"cam_id",
@@ -80,6 +128,24 @@ inline nlohmann::json buildPerceiveAdvert (
                    {"items", Json_de::object({{"type", "string"}})},
                    {"default", classes},
                    {"desc", "class labels this perceiver can report (obs cls)"}})},
+             {"detecting",
+              Json_de::object(
+                  {{"type", "bool"},
+                   {"default", detecting},
+                   {"desc", "detection currently applied"}})},
+             {"active_classes",
+              Json_de::object(
+                  {{"type", "array"},
+                   {"items", Json_de::object({{"type", "string"}})},
+                   {"default", Json_de::array()},
+                   {"desc", "the configured class filter; empty = every advertised class"}})},
+             {"min_conf",
+              Json_de::object(
+                  {{"type", "number"},
+                   {"min", 0.0},
+                   {"max", 1.0},
+                   {"default", min_conf},
+                   {"desc", "the active track confidence gate"}})},
              {"fps",
               Json_de::object(
                   {{"type", "number"},
@@ -104,14 +170,61 @@ inline nlohmann::json perceiveStatePayload (
     const std::string& backend,
     const std::vector<std::string>& classes,
     const double fps,
-    const double hfov)
+    const double hfov,
+    const bool detecting,
+    const std::vector<std::string>& active_classes,
+    const double min_conf)
 {
   return nlohmann::json::object(
       {{"cam_id", cam_id},
        {"backend", backend},
        {"classes", classes},
+       {"detecting", detecting},
+       {"active_classes", active_classes},
+       {"min_conf", min_conf},
        {"fps", fps},
        {"hfov", hfov}});
+}
+
+/**
+ * @brief map class labels to model indices (MP-0215: the wire speaks
+ *        labels, backends filter by index). Pure so the unit test can
+ *        run it without a backend.
+ * @return false (+err naming the label) when a label is not in class_names
+ */
+inline bool perceiveLabelsToIndices (
+    const nlohmann::json& labels,
+    const std::vector<std::string>& class_names,
+    nlohmann::json& indices,
+    std::string& err)
+{
+  indices = nlohmann::json::array();
+  if (!labels.is_array())
+  {
+    err = "classes must be an array";
+    return false;
+  }
+  for (const nlohmann::json& label : labels)
+  {
+    if (!label.is_string())
+    {
+      err = "classes entries must be strings";
+      return false;
+    }
+    const std::string name = label.get<std::string>();
+    size_t index = class_names.size();
+    for (size_t i = 0; i < class_names.size(); ++i)
+    {
+      if (class_names[i] == name) { index = i; break; }
+    }
+    if (index == class_names.size())
+    {
+      err = "unknown class '" + name + "'";
+      return false;
+    }
+    indices.push_back(index);
+  }
+  return true;
 }
 
 }
