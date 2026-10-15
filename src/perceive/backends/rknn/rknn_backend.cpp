@@ -900,7 +900,7 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                 return value_at_linear(index);
             };
 
-            int accepted_from_tensor = 0;
+            [[maybe_unused]] int accepted_from_tensor = 0;
 
             #ifdef DDEBUG
             std::cout << _INFO_CONSOLE_TEXT << "Processing YOLOv5 grid [" << grid_h << "x" << grid_w
@@ -1128,7 +1128,7 @@ std::vector<Json_de> CRknnBackend::postprocessOutput(const std::vector<rknn_outp
                 return (x < 0.0f || x > 1.0f) ? sigmoid_flat(x) : x;
             };
 
-            int accepted_flat = 0;
+            [[maybe_unused]] int accepted_flat = 0;
 
             // YOLOv5: 4(bbox) + 1(objectness) + 80(classes) = 85
             for (int i = 0; i < num_detections; ++i)
