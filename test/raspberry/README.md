@@ -25,8 +25,9 @@ IMX500 sensor (on-sensor inference, MobileNet SSD 320x320)
   For a 1 GB Pi, an imx500-only build is enough:
   `cmake -DPERCEIVE_BACKEND_ONNX=OFF -DPERCEIVE_BACKEND_HAILO=OFF
   -DBUILD_RKNN_APP=OFF` (903 KB, no ONNX/Hailo deps).
-- A `de_comm` binary, the `de_databus` python client, and
-  `bus_agent.py` (from `droneengage_tracking/scripts/perceive_lock_demo/`).
+- A `de_comm` binary and the `de_databus` python client (set
+  `DE_DATABUS_PY`). `bus_agent.py` is vendored in this directory —
+  same file as `droneengage_tracking/scripts/perceive_lock_demo/`.
 
 ### Run
 
@@ -57,3 +58,19 @@ empty frames `obs:[]` between detections for track aging.
 - The post-proc json's `classes` array must be copied into the
   perceive config's `class_names` so `cls` labels are correct (the
   script does this automatically).
+- `imx500_mobilenet_ssd_test.json` — test variant of the stock
+  post-proc file: threshold lowered to `0.35` (the stock `0.6` is
+  tight for dim scenes) and `save_input_tensor` removed so test runs
+  do not rewrite `~/input_tensor.raw`. Use it via
+  `POSTPROC_JSON=imx500_mobilenet_ssd_test.json ./imx500_udp_live_test.sh`.
+- **Zero detections? Check the scene first.** The IMX500 returns a
+  black/empty frame when the lens is covered or the room is dark —
+  the pipeline logs stay clean and `bus.jsonl` just shows empty obs
+  frames (or nothing). Verify what the camera sees before debugging:
+  `rpicam-still --immediate -n --width 1280 --height 960 -o /tmp/view.jpg`
+  (stop rpicam-vid first — one libcamera app per sensor).
+- **Reusing a full `de_perceive` build** (ONNX + Hailo linked, e.g.
+  from the dronecode build host) works without installing anything:
+  copy `libhailort.so.*` and `libonnxruntime.so.*` next to the binary
+  and run with `LD_LIBRARY_PATH=<dir>` — the `imx500_udp` backend
+  itself needs neither library, they only have to resolve at load.
