@@ -348,11 +348,9 @@ bool CPerceive_Main::init()
     if (validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean) &&
         jsonConfig["auto_enable_detection"].get<bool>() == true)
     {
-        enableTracking();
-        Json_de empty_indices = Json_de::array();
-        startTrackingObjects(empty_indices);
+        std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+        setDetectingLocked(true, Json_de::array());
         m_default_detecting = true;
-        m_detecting = true;
     }
 
     return true;
@@ -419,42 +417,29 @@ void CPerceive_Main::onOverlayRemove()
     );
 }
 
-void CPerceive_Main::startTrackingObjects(const Json_de& allowed_class_indices)
+/**
+ * MP-0215: the single place that turns detection on/off. Caller holds
+ * m_perceive_config_mutex, so the backend state, the tracker status and
+ * the published detecting flag never disagree. The backend's
+ * detect()/pause() report the status transition through
+ * onDetectionStatus.
+ */
+void CPerceive_Main::setDetectingLocked(const bool detecting, const Json_de& indices)
 {
-    if (m_ai_tracker_status == TrackingTarget_STATUS_AI_Recognition_DISABLED)
+    if (detecting)
     {
-        return;
+        m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_ENABLED;
+        m_backend->loadAllowedClassIndices(indices);
+        m_backend->detect();
     }
-
-    if (m_backend == nullptr) return;
-
-    m_backend->loadAllowedClassIndices(allowed_class_indices);
-    m_backend->detect();
-}
-
-void CPerceive_Main::disableTracking()
-{
-    pauseTracking();
-}
-
-void CPerceive_Main::pauseTracking()
-{
-    if (m_backend != nullptr)
+    else
     {
         m_backend->pause();
+        m_tracking_sink.reset();
+        m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_DISABLED;
     }
 
-    m_tracking_sink.reset();
-}
-
-void CPerceive_Main::enableTracking()
-{
-    m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_ENABLED;
-
-    m_facade.sendTrackingTargetStatus(
-        std::string(""),
-        m_ai_tracker_status
-    );
+    m_detecting = detecting;
 }
 
 /**
@@ -462,7 +447,11 @@ void CPerceive_Main::enableTracking()
  * label array (already schema-validated on the invoke path, raw on the
  * event path): an empty list pauses reporting — "perceive nothing" —
  * while a non-empty list restricts the backend filter and runs
- * detection. min_conf is applied to the track gate only when present.
+ * detection. min_conf is applied to the track gate only when present
+ * and must lie in [0,1]. It gates the track stage, hence the 6546
+ * observations; it is not pushed into the backend, whose own fixed
+ * detection floor (confidenceFloor()) still drops lower scores first,
+ * and the display-only de_camera overlay is not gated by it.
  * Serializes against the event path and the live-state read on
  * m_perceive_config_mutex; the backend filter update itself is guarded
  * inside each backend (the bus thread writes while inference reads).
@@ -473,6 +462,12 @@ bool CPerceive_Main::applyPerceiveOverride(const Json_de& classes, const bool ha
     Json_de indices;
     if (!de::perceive::perceiveLabelsToIndices(classes, m_class_names, indices, err))
     {
+        return false;
+    }
+
+    if (has_min_conf && !de::perceive::perceiveMinConfValid(min_conf))
+    {
+        err = "min_conf " + std::to_string(min_conf) + " out of range [0,1]";
         return false;
     }
 
@@ -490,20 +485,26 @@ bool CPerceive_Main::applyPerceiveOverride(const Json_de& classes, const bool ha
             m_track_config.min_conf = min_conf;
             m_tracking_sink.configure(m_track_config);
             m_active_min_conf = min_conf;
+
+            const double backend_floor = m_backend->confidenceFloor();
+            if (min_conf < backend_floor)
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "perceive.configure: "
+                          << _INFO_CONSOLE_TEXT << "min_conf " << min_conf
+                          << " is below the " << m_backend_name << " backend floor " << backend_floor
+                          << " - detections under " << backend_floor << " are never reported"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            }
         }
 
         if (indices.empty())
         {
-            m_backend->pause();
-            m_tracking_sink.reset();
-            m_detecting = false;
+            setDetectingLocked(false, indices);
             m_active_classes.clear();
         }
         else
         {
-            m_backend->loadAllowedClassIndices(indices);
-            m_backend->detect();
-            m_detecting = true;
+            setDetectingLocked(true, indices);
             m_active_classes = classes.get<std::vector<std::string>>();
         }
     }
@@ -528,17 +529,7 @@ void CPerceive_Main::restorePerceiveDefault()
         m_tracking_sink.configure(m_track_config);
         m_backend->loadAllowedClassIndices(Json_de::array());
 
-        if (m_default_detecting)
-        {
-            m_backend->detect();
-        }
-        else
-        {
-            m_backend->pause();
-            m_tracking_sink.reset();
-        }
-
-        m_detecting = m_default_detecting;
+        setDetectingLocked(m_default_detecting, Json_de::array());
         m_active_classes.clear();
         m_active_min_conf = m_default_min_conf;
     }

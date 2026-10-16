@@ -8,7 +8,9 @@
  * Built with BUILD_TESTS=ON; run ./test/test_perceive_capabilities.
  */
 
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -134,6 +136,22 @@ bool test_labels_to_indices()
     return true;
 }
 
+bool test_min_conf_range()
+{
+    std::cout << "Testing: min_conf range check..." << std::endl;
+
+    ASSERT_TRUE(de::perceive::perceiveMinConfValid(0.0));
+    ASSERT_TRUE(de::perceive::perceiveMinConfValid(0.6));
+    ASSERT_TRUE(de::perceive::perceiveMinConfValid(1.0));
+    ASSERT_TRUE(!de::perceive::perceiveMinConfValid(-0.1));
+    ASSERT_TRUE(!de::perceive::perceiveMinConfValid(1.5));
+    ASSERT_TRUE(!de::perceive::perceiveMinConfValid(std::nan("")));
+    ASSERT_TRUE(!de::perceive::perceiveMinConfValid(std::numeric_limits<double>::infinity()));
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
 bool test_state_payload()
 {
     std::cout << "Testing: live-state payload shape..." << std::endl;
@@ -161,6 +179,7 @@ int main()
     ok &= test_advert_validates();
     ok &= test_configure_params();
     ok &= test_labels_to_indices();
+    ok &= test_min_conf_range();
     ok &= test_state_payload();
 
     if (ok)

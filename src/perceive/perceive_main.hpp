@@ -1,6 +1,7 @@
 #ifndef PERCEIVE_MAIN_H
 #define PERCEIVE_MAIN_H
 
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <set>
@@ -52,12 +53,6 @@ public:
     void setupCapabilities();
 
 public:
-    void startTrackingObjects(const Json_de& allowed_class_indices);
-    void disableTracking();
-    void pauseTracking();
-    void enableTracking();
-
-public:
     // MP-0215: the capability configure/restore surface. CAPABILITY_INVOKE
     // runs on a worker thread; Sync_EventFire commands run on the receive
     // thread - both serialize on m_perceive_config_mutex.
@@ -90,6 +85,7 @@ private:
     bool applyPerceiveOverride(const Json_de& classes, const bool has_min_conf,
                                const double min_conf, std::string& err);
     void restorePerceiveDefault();
+    void setDetectingLocked(const bool detecting, const Json_de& indices);
     Json_de perceiveLiveRecord() const;
 
 private:
@@ -123,7 +119,7 @@ private:
 
 private:
     bool m_exit_thread = true;
-    int m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_DISABLED;
+    std::atomic<int> m_ai_tracker_status{TrackingTarget_STATUS_AI_Recognition_DISABLED};
 
     std::thread m_threadDetectorID;
     std::vector<std::string> m_class_names;

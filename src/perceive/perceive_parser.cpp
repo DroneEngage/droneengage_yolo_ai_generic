@@ -18,50 +18,6 @@ void CPerceive_Parser::parseCommand(Json_de& andruav_message, const char* full_m
     
     switch (messageType)
     {
-        case TYPE_AndruavMessage_AI_Recognition_ACTION:
-        {
-            if (!cmd.contains("a") || !cmd["a"].is_number_integer()) return;
-            // MP-0214: 'c' scopes the command to one perceiver's cam_id
-            // (a unit may run several); absent = every perceiver
-            if (cmd.contains("c") && cmd["c"].is_string()
-                && cmd["c"].get<std::string>() != m_tracker_main.getCamId()) return;
-
-            switch (cmd["a"].get<int>())
-            {
-                case TrackingTarget_ACTION_AI_Recognition_SEARCH:
-                {
-                    if (!cmd.contains("i") || !cmd["i"].is_array()) return;
-                    const Json_de& class_indicies = cmd["i"];
-                    
-                    #ifdef DEBUG
-                    std::cout << "TrackingTarget_ACTION_AI_Recognition_SEARCH" << std::endl;
-                    #endif
-                    m_tracker_main.startTrackingObjects(class_indicies);
-                }
-                break;
-                
-                case TrackingTarget_ACTION_AI_Recognition_DISABLE:
-                {
-                    #ifdef DEBUG
-                    std::cout << "TrackingTarget_ACTION_AI_Recognition_DISABLE" << std::endl;
-                    #endif
-                    m_tracker_main.disableTracking();
-                }
-                break;
-
-                case TrackingTarget_ACTION_AI_Recognition_ENABLE:
-                {
-                    #ifdef DEBUG
-                    std::cout << "TrackingTarget_ACTION_AI_Recognition_ENABLE" << std::endl;
-                    #endif
-                    m_tracker_main.enableTracking();
-                }
-                break;
-
-            }
-        }
-        break;
-
         case TYPE_AndruavMessage_Sync_EventFire:
         {
             // MP-0215: perceive.configure / perceive.restore commands -

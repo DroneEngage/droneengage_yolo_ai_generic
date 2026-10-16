@@ -45,6 +45,7 @@ public:
     void detect() override;
     void pause() override;
     void loadAllowedClassIndices(const Json_de& json_array) override;
+    double confidenceFloor() const override { return m_confidence_threshold; }
 
 private:
     CHailoBackend() = default;
@@ -69,7 +70,7 @@ private:
     std::vector<std::string> m_class_names;
 
     // MP-0215: the class filter is written on the bus thread
-    // (perceive.configure / 1076 SEARCH) while the inference loop reads
+    // (perceive.configure / perceive.restore) while the inference loop reads
     // it - take a mutex-guarded snapshot instead of sharing the set
     std::set<size_t> allowedClassIndices() const
     {

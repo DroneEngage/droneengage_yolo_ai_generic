@@ -71,12 +71,18 @@ public:
     virtual int run() = 0;
     virtual void stop() = 0;
 
-    // detection on/off (1076 ENABLE/SEARCH/DISABLE)
+    // detection on/off (perceive.configure / perceive.restore)
     virtual void detect() = 0;
     virtual void pause() = 0;
 
     // empty selection = every class
     virtual void loadAllowedClassIndices(const Json_de& json_array) = 0;
+
+    // the backend's own fixed score threshold: detections below it are
+    // dropped before the track stage, so a perceive min_conf under it has
+    // no extra effect. 0 = no backend-side threshold (e.g. imx500_udp,
+    // where the camera applies its own).
+    virtual double confidenceFloor() const { return 0.0; }
 };
 
 }

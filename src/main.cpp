@@ -26,9 +26,10 @@ using Json_de = nlohmann::json;
 
 // MP-0215: Sync_EventFire carries the operator's perceive.configure /
 // perceive.restore commands (1086 fire forwarded to the namespace owner);
-// CAPABILITY_INVOKE (6543) is added by setCapabilities.
-#define MESSAGE_FILTER {TYPE_AndruavMessage_AI_Recognition_ACTION, \
-                        TYPE_AndruavMessage_Sync_EventFire}
+// CAPABILITY_INVOKE (6543) is added by setCapabilities. The manual 1076
+// AI_Recognition_ACTION path is removed: configure/restore are the only
+// way to change what is perceived.
+#define MESSAGE_FILTER {TYPE_AndruavMessage_Sync_EventFire}
 
 std::time_t instance_time_stamp;
 

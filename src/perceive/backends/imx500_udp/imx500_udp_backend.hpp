@@ -80,7 +80,7 @@ private:
     uint64_t m_overlay_send_counter = 0;
 
     // MP-0215: the class filter is written on the bus thread
-    // (perceive.configure / 1076 SEARCH) while processDetection reads it
+    // (perceive.configure / perceive.restore) while processDetection reads it
     // on the receiver thread - every access goes through the mutex
     bool classIndexAllowed(const size_t class_index) const
     {

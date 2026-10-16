@@ -17,6 +17,7 @@
  * operator panel (Sync_EventFire command) issues.
  */
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -184,6 +185,16 @@ inline nlohmann::json perceiveStatePayload (
        {"min_conf", min_conf},
        {"fps", fps},
        {"hfov", hfov}});
+}
+
+/**
+ * @brief MP-0215: a perceive.configure min_conf must be a finite value in
+ *        [0,1] on every path (the invoke path is schema-checked, the
+ *        Sync_EventFire path is raw).
+ */
+inline bool perceiveMinConfValid (const double min_conf)
+{
+  return std::isfinite(min_conf) && min_conf >= 0.0 && min_conf <= 1.0;
 }
 
 /**
