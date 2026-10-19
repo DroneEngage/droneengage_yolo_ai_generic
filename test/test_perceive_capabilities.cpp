@@ -40,6 +40,8 @@ bool test_namespace_naming()
     ASSERT_TRUE(de::perceive::perceiveNamespace("") == "perceive");
     ASSERT_TRUE(de::perceive::perceiveNamespace("rgb") == "perceive_rgb");
     ASSERT_TRUE(de::perceive::perceiveNamespace("IR-Cam.1") == "perceive_ir_cam_1");
+    // MP-0269: a device-path cam_id sanitizes into the namespace grammar
+    ASSERT_TRUE(de::perceive::perceiveNamespace("/dev/video1") == "perceive__dev_video1");
 
     std::cout << "passed" << std::endl;
     return true;
@@ -61,6 +63,15 @@ bool test_advert_validates()
     ASSERT_TRUE(advert["state"].contains("detecting"));
     ASSERT_TRUE(advert["state"].contains("active_classes"));
     ASSERT_TRUE(advert["state"].contains("min_conf"));
+
+    // MP-0269: a device-path cam_id advertises the sanitized namespace and
+    // still passes capValidateAdvert; an empty cam_id keeps bare 'perceive'
+    const Json_de path_advert = buildAdvert("/dev/video1");
+    ASSERT_TRUE(path_advert.value("ns", "") == "perceive__dev_video1");
+    ASSERT_TRUE(de::comm::capValidateAdvert(path_advert, err));
+    const Json_de bare_advert = buildAdvert("");
+    ASSERT_TRUE(bare_advert.value("ns", "") == "perceive");
+    ASSERT_TRUE(de::comm::capValidateAdvert(bare_advert, err));
 
     std::cout << "passed" << std::endl;
     return true;
