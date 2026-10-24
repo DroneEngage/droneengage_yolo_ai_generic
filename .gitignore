@@ -44,3 +44,6 @@ test/test_perceive_obs
 core
 core.*
 test/check_version
+test/test_perceive_capabilities
+test/test_perceive_hailo_obs
+test/test_perceive_imx500_udp

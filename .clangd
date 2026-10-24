@@ -1,0 +1,18 @@
+# clangd config — mirrors the include paths CMake supplies to de_perceive
+# (CMakeLists.txt target_include_directories). The repo has no
+# compile_commands.json because the rknn backend is compiled out of x86
+# builds (TEST_MODE); this file lets the IDE still parse it.
+#
+# Host-specific paths: RKNN SDK is at /tmp/rknn_sdk on this machine
+# (RKNN_SDK_ROOT in CMake); ONNX Runtime root matches ONNXRUNTIME_ROOT.
+CompileFlags:
+  Add:
+    - -std=c++17
+    - -Isrc
+    - -I/usr/include/opencv4
+    - -I/opt/onnxruntime-gpu-1.18.1/include
+    - -I/tmp/rknn_sdk/include
+    - -DPERCEIVE_BACKEND_RKNN
+    - -DONNX_RUNTIME_AVAILABLE
+    - -DUSE_ONNX_GPU
+    - -D__APP__VERSION__="1.0.1.7"
