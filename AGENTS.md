@@ -5,8 +5,9 @@ AI tracking/recognition provider for the DroneEngage system — receives
 AI control commands from DroneEngage, runs YOLO inference (ONNX Runtime
 on GPU/CPU, RKNN on Rockchip NPU, HailoRT on Pi5+Hailo8L), or takes
 detections over UDP (IMX500 / rpicam-apps DE postprocessor), and reports
-them back. `droneengage_yolo_ai` is retired — its hailo and imx500_udp
-sources live here as `de_perceive` backends.
+them back. `droneengage_yolo_ai` was renamed `droneengage_yolo_ai_obs`;
+its hailo and imx500_udp sources also live here as `de_perceive`
+backends.
 See parent `../AGENTS.md` for the **virtual video device pipeline**
 contract and `de_common` vendoring.
 
@@ -55,7 +56,7 @@ OpenCV 4+, Threads, ONNX Runtime (install via
 gated by `REQUIRE_RKNN_SDK`), HailoRT for the `hailo` backend
 (`sudo apt install hailort`, Raspberry Pi OS repo; optional, auto-detected).
 Models: `best.onnx`, `yolo11n.onnx`, `models/`; `yolov8s.hef` for Hailo
-(copy from `droneengage_yolo_ai`).
+(copy from `droneengage_yolo_ai_obs`).
 
 ## Observation contract
 
