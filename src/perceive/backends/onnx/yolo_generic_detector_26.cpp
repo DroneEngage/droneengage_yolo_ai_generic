@@ -1,4 +1,5 @@
 #include "yolo_generic_detector_26.hpp"
+#include "onnx_runtime_loader.hpp"
 using namespace de::yolo_generic;
 
 #ifdef ONNX_RUNTIME_AVAILABLE
@@ -7,7 +8,7 @@ std::vector<Json_de> CYOLOGenericDetector26::postprocessOutput(OrtValue** output
     std::vector<Json_de> detections;
     
     // Get ONNX Runtime API - return if unavailable
-    const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+    const OrtApi* ort_api = de::perceive::onnx::runtimeApi();
     if (ort_api == nullptr) {
         return detections;  // Error: API unavailable
     }

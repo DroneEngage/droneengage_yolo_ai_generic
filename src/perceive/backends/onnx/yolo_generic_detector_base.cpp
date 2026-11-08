@@ -11,6 +11,7 @@
 #include "../../../de_common/helpers/helpers.hpp"
 #include "../../../de_common/de_databus/messages.hpp"
 #include "yolo_generic_detector_base.hpp"
+#include "onnx_runtime_loader.hpp"
 
 using namespace de::yolo_generic;
 
@@ -364,12 +365,12 @@ bool CYOLOGenericDetectorBase::infer(const cv::Mat& frame, std::vector<Json_de>&
         cv::split(float_img, channels);
 
         // Run inference (simplified version)
-        const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+        const OrtApi* ort_api = de::perceive::onnx::runtimeApi();
         if (ort_api == nullptr) {
             std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to get ONNX Runtime API" << _NORMAL_CONSOLE_TEXT_ << std::endl;
             return false;
         }
-        
+
         OrtMemoryInfo* memory_info;
         OrtStatus* status = ort_api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory_info);
         if (status != nullptr) {
@@ -605,9 +606,12 @@ bool CYOLOGenericDetectorBase::initONNXRuntime()
     std::cout << _INFO_CONSOLE_TEXT << "Getting ONNX Runtime API..." << _NORMAL_CONSOLE_TEXT_ << std::endl;
     
     // Get the API
-    const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+    const OrtApi* ort_api = de::perceive::onnx::runtimeApi();
     if (ort_api == nullptr) {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to get ONNX Runtime API" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to get ONNX Runtime API - "
+                  << "libonnxruntime is not installed or not on the loader path "
+                  << "(DE_ONNXRUNTIME_LIB sets an explicit path)"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return false;
     }
     
@@ -735,8 +739,8 @@ bool CYOLOGenericDetectorBase::initONNXRuntime()
 
 void CYOLOGenericDetectorBase::cleanupONNXRuntime()
 {
-    const OrtApi* ort_api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
-    
+    const OrtApi* ort_api = de::perceive::onnx::runtimeApi();
+
     if (m_ort_session != nullptr && ort_api != nullptr) {
         ort_api->ReleaseSession(m_ort_session);
         m_ort_session = nullptr;

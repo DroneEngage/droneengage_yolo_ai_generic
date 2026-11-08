@@ -275,13 +275,11 @@ target_link_libraries(de_perceive PRIVATE
     Threads::Threads
 )
 if(PERCEIVE_BACKEND_ONNX)
-    target_link_libraries(de_perceive PRIVATE
-        ${ONNXRUNTIME_LIBRARY}
-    )
-    # CPU-only ONNX installs (e.g. linux-aarch64) ship no providers_cuda lib
-    if(ONNXRUNTIME_PROVIDERS_CUDA)
-        target_link_libraries(de_perceive PRIVATE ${ONNXRUNTIME_PROVIDERS_CUDA})
-    endif()
+    # DE-0130: libonnxruntime is dlopen'd at run time by the onnx backend
+    # (onnx_runtime_loader.cpp), never linked - the module must start on
+    # units that run hailo/rknn/imx500_udp without ONNX Runtime installed.
+    # DE_ONNXRUNTIME_LIB sets an explicit library path on such hosts.
+    target_link_libraries(de_perceive PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 # Critical for runtime library finding
@@ -387,6 +385,7 @@ if(PERCEIVE_BACKEND_ONNX)
         src/perceive/backends/onnx/yolo_generic_detector_11.cpp
         src/perceive/backends/onnx/yolo_generic_detector_26.cpp
         src/perceive/backends/onnx/onnx_backend_factory.cpp
+        src/perceive/backends/onnx/onnx_runtime_loader.cpp
         src/de_common/helpers/helpers.cpp
     )
     target_include_directories(test_perceive_obs PRIVATE
@@ -398,14 +397,13 @@ if(PERCEIVE_BACKEND_ONNX)
         PERCEIVE_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"
         __APP__VERSION__=\"${__APP__VERSION__}\"
     )
+    # dlopen'd like de_perceive - the obs test exercises the same
+    # lazy-load path instead of linking libonnxruntime directly.
     target_link_libraries(test_perceive_obs PRIVATE
-        ${ONNXRUNTIME_LIBRARY}
         ${OpenCV_LIBS}
         Threads::Threads
+        ${CMAKE_DL_LIBS}
     )
-    if(ONNXRUNTIME_PROVIDERS_CUDA)
-        target_link_libraries(test_perceive_obs PRIVATE ${ONNXRUNTIME_PROVIDERS_CUDA})
-    endif()
     set_target_properties(test_perceive_obs PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
         BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
