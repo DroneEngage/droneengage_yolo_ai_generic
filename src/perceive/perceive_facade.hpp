@@ -3,7 +3,7 @@
 
 #include <string>
 #include "../de_common/de_databus/de_facade_base.hpp"
-#include "../de_common/helpers/obs.hpp"
+#include "../de_common/de_libs/obs.hpp"
 #include "../helpers/json_nlohmann.hpp"
 
 using Json_de = nlohmann::json;

@@ -20,7 +20,7 @@
 #include <set>
 #include <algorithm>
 
-#include "../../../de_common/helpers/obs.hpp"
+#include "../../../de_common/de_libs/obs.hpp"
 
 namespace de
 {

@@ -12,7 +12,7 @@
 #include <mutex>
 
 #include "perceive_backend.hpp"
-#include "../de_common/helpers/track_manager.hpp"
+#include "../de_common/de_libs/track_manager.hpp"
 
 namespace de
 {
