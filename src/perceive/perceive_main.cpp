@@ -83,10 +83,37 @@ bool CPerceive_Main::init()
 
     std::string source_video_device = "";
     std::string output_video_device = "";
+    std::string frame_bus_socket = "";
     std::string model_path = "";
 
     if (backend_reads_video)
     {
+#ifdef DE_ANDROID
+        // The frame bus replaces V4L2 on Android (DISC-05 D2): there are no
+        // /dev/video nodes to resolve, only the producer's Unix socket path
+        // the generated config carries.
+        if (jsonConfig.contains("frame_bus_socket") && jsonConfig["frame_bus_socket"].is_string())
+        {
+            frame_bus_socket = jsonConfig["frame_bus_socket"].get<std::string>();
+        }
+
+        if (frame_bus_socket.empty())
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                      << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                      << CConfigFile::getInstance().getFileName()
+                      << " does not have field " << _ERROR_CONSOLE_TEXT_
+                      << "[frame_bus_socket]" << _NORMAL_CONSOLE_TEXT_
+                      << std::endl;
+
+            return false;
+        }
+
+        std::cout << _LOG_CONSOLE_BOLD_TEXT
+                  << "Using frame_bus_socket:" << _INFO_CONSOLE_BOLD_TEXT
+                  << frame_bus_socket << _NORMAL_CONSOLE_TEXT_
+                  << std::endl;
+#else
         // Resolve source video device by name if provided
         if (jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
         {
@@ -160,6 +187,7 @@ bool CPerceive_Main::init()
                           << std::endl;
             }
         }
+#endif
     }
 
     // a directory model_path is a model package (AN-0199): manifest.json
@@ -249,6 +277,7 @@ bool CPerceive_Main::init()
     de::perceive::BackendConfig backend_config;
     backend_config.source_video_device = source_video_device;
     backend_config.output_video_device = output_video_device;
+    backend_config.frame_bus_socket = frame_bus_socket;
     backend_config.model_path = model_path;
     backend_config.class_names = m_class_names;
     backend_config.frame_stride = 5;

@@ -17,6 +17,7 @@ std::string localConfigName = "de_perceive.config.local";
 #include "./de_common/de_databus/localConfigFile.hpp"
 #include "./de_common/de_databus/udpClient.hpp"
 #include "./de_common/de_databus/de_module.hpp"
+#include "./de_common/helpers/shutdown_signal.hpp"
 #include "perceive/perceive_main.hpp"
 #include "perceive/perceive_parser.hpp"
 
@@ -268,7 +269,7 @@ void quit_handler(int sig)
     }
 }
 
-int main(int argc, char* argv[]) 
+int moduleMain(int argc, char* argv[])
 {
     #ifdef DDEBUG
         std::cout << _INFO_CONSOLE_BOLD_TEXT << " ========================== DDEBUG ENABLED =========================="   
@@ -277,8 +278,36 @@ int main(int argc, char* argv[])
     
     init(argc, argv);
 
-    while (!exit_me)
+    while (!exit_me && !de::shutdown::requested())
     {
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
+
+    if (!exit_me)
+    {
+        // de_module_request_stop (Android) asked for shutdown outside the
+        // signal path - run the same teardown here in normal context.
+        uninit();
+    }
+
+    return 0;
 }
+
+#ifdef DE_ANDROID
+// Android module host (megaplan N2): libde_host dlopen's this library in a
+// dedicated process and drives it through these two exports.
+extern "C" __attribute__((visibility("default"))) void de_module_request_stop(void)
+{
+    de::shutdown::request();
+}
+
+extern "C" __attribute__((visibility("default"))) int de_module_main(int argc, char *argv[])
+{
+    return moduleMain(argc, argv);
+}
+#else
+int main(int argc, char* argv[])
+{
+    return moduleMain(argc, argv);
+}
+#endif

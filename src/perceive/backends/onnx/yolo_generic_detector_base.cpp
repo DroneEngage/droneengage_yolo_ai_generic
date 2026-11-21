@@ -67,6 +67,31 @@ bool CYOLOGenericDetectorBase::init(const de::perceive::BackendConfig& config, d
         return false;
     }
 
+#ifdef DE_ANDROID
+    // The frame bus replaces V4L2 on Android: the app camera service owns a
+    // shared-memory ring behind a Unix socket. A failed connect is not fatal
+    // - the bus comes up with the unit and ordering is not guaranteed, so
+    // the capture loop keeps retrying, the same way a late v4l2loopback
+    // device would be picked up by the read retry on Linux.
+    std::cout << _INFO_CONSOLE_TEXT << "Connecting to frame bus: " << _LOG_CONSOLE_BOLD_TEXT
+              << config.frame_bus_socket << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    if (!m_frame_bus_client.connect(config.frame_bus_socket))
+    {
+        std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus not reachable yet - capture loop will retry"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    else
+    {
+        m_frame_bus_seq = 0;
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "frame bus connected: " << _INFO_CONSOLE_TEXT
+                  << config.frame_bus_socket << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+
+    // No output device exists on Android: the passthrough/annotated preview
+    // has no v4l2loopback sink, so the writer stays closed and run() keeps
+    // only the observation path.
+    return true;
+#else
     // Try opening camera via V4L2 backend first, then fallback to index
     std::cout << _INFO_CONSOLE_TEXT << "Opening source video device: " << _LOG_CONSOLE_BOLD_TEXT 
               << m_source_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
@@ -160,6 +185,7 @@ bool CYOLOGenericDetectorBase::init(const de::perceive::BackendConfig& config, d
               << m_output_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     return true;
+#endif
 }
 
 bool CYOLOGenericDetectorBase::uninit()
@@ -171,6 +197,9 @@ bool CYOLOGenericDetectorBase::uninit()
     cleanupONNXRuntime();
 #endif
 
+#ifdef DE_ANDROID
+    m_frame_bus_client.close();
+#else
     if (m_video_capture.isOpened())
     {
         m_video_capture.release();
@@ -180,6 +209,7 @@ bool CYOLOGenericDetectorBase::uninit()
     {
         m_video_writer.release();
     }
+#endif
 
     return true;
 }
@@ -190,19 +220,11 @@ int CYOLOGenericDetectorBase::run()
 
     while (!m_exit_thread)
     {
-        if (!m_video_capture.read(frame))
-        {
-            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to read frame" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            continue;
-        }
-
-        if (frame.empty())
+        uint64_t tm_capture = 0;
+        if (!captureFrame(frame, tm_capture))
         {
             continue;
         }
-
-        const uint64_t tm_capture = get_time_usec_monotonic();
 
         if (m_is_detection_active)
         {
@@ -232,6 +254,147 @@ int CYOLOGenericDetectorBase::run()
 
     return 0;
 }
+
+#ifdef DE_ANDROID
+/**
+ * Android frame input: the newest slot of the frame-bus ring instead of a
+ * V4L2 read. Mirrors the Linux read semantics for the caller: one fresh
+ * frame per true, a slept false otherwise. The client is polled, never
+ * blocked on, so stop() exits promptly. A producer that went away leaves
+ * the client closed; the next call reconnects, like a re-created loopback
+ * device.
+ */
+bool CYOLOGenericDetectorBase::captureFrame(cv::Mat& frame, uint64_t& tm_capture)
+{
+    if (!m_frame_bus_client.connected())
+    {
+        if (!m_frame_bus_client.reconnect())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            return false;
+        }
+        m_frame_bus_seq = 0;
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "frame bus connected"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+
+    de::framebus::FrameView view;
+    if (!m_frame_bus_client.latest(view))
+    {
+        if (m_frame_bus_client.producerGone())
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus producer gone - reconnecting"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            m_frame_bus_client.close();
+            return false;
+        }
+        // no committed frame yet, or a slot stayed torn past the retry budget
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        return false;
+    }
+
+    if (view.seq == m_frame_bus_seq || view.payload_len == 0)
+    {
+        // same slot still newest, or an over-capacity frame the producer
+        // committed empty (the seq gap already counts it as dropped)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return false;
+    }
+    m_frame_bus_seq = view.seq;
+
+    frame = busFrameToMat(view);
+    if (frame.empty())
+    {
+        return false;
+    }
+
+    tm_capture = view.tm_capture != 0
+               ? view.tm_capture
+               : get_time_usec_monotonic();
+    return true;
+}
+
+/** Ring-slot payload -> BGR frame for the shared inference path. */
+cv::Mat CYOLOGenericDetectorBase::busFrameToMat(const de::framebus::FrameView& view)
+{
+    if (view.header == nullptr || view.payload == nullptr)
+    {
+        return cv::Mat();
+    }
+
+    const int width  = static_cast<int>(view.header->width);
+    const int height = static_cast<int>(view.header->height);
+    const int stride = static_cast<int>(view.header->stride);
+    if (width <= 0 || height <= 0 || stride < width)
+    {
+        return cv::Mat();
+    }
+
+    switch (view.header->format)
+    {
+        case de::framebus::FRAME_FORMAT_NV21:
+        {
+            // Y plane (stride x height) then interleaved VU (stride x height/2)
+            const cv::Mat yuv(height + height / 2, stride, CV_8UC1,
+                              const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_NV21);
+            return stride == width
+                   ? bgr
+                   : bgr(cv::Rect(0, 0, width, height)).clone();
+        }
+        case de::framebus::FRAME_FORMAT_YV12:
+        {
+            const cv::Mat yuv(height + height / 2, stride, CV_8UC1,
+                              const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_YV12);
+            return stride == width
+                   ? bgr
+                   : bgr(cv::Rect(0, 0, width, height)).clone();
+        }
+        case de::framebus::FRAME_FORMAT_GRAY8:
+        {
+            const cv::Mat gray(height, stride, CV_8UC1,
+                               const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(gray, bgr, cv::COLOR_GRAY2BGR);
+            return stride == width
+                   ? bgr
+                   : bgr(cv::Rect(0, 0, width, height)).clone();
+        }
+        case de::framebus::FRAME_FORMAT_RGBA8888:
+        {
+            const cv::Mat rgba(height, stride / 4, CV_8UC4,
+                               const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
+            return bgr;
+        }
+        default:
+            return cv::Mat();
+    }
+}
+#else
+/** Linux frame input: a V4L2 read, unchanged. */
+bool CYOLOGenericDetectorBase::captureFrame(cv::Mat& frame, uint64_t& tm_capture)
+{
+    if (!m_video_capture.read(frame))
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to read frame" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        return false;
+    }
+
+    if (frame.empty())
+    {
+        return false;
+    }
+
+    tm_capture = get_time_usec_monotonic();
+    return true;
+}
+#endif
 
 void CYOLOGenericDetectorBase::detect()
 {
@@ -677,7 +840,26 @@ bool CYOLOGenericDetectorBase::initONNXRuntime()
 #else
     std::cout << _INFO_CONSOLE_TEXT << "Using CPU-only ONNX Runtime (GPU support disabled)" << _NORMAL_CONSOLE_TEXT_ << std::endl;
 #endif
-    
+
+#ifdef DE_ANDROID
+    // Phase-1 detector runtime on Android is ONNX Runtime Mobile with the
+    // XNNPACK CPU EP (DISC-05 D3), bundled in the official AAR. A refusal
+    // falls back to the default CPU EP - never fatal.
+    {
+        OrtStatus* ep_status = ort_api->SessionOptionsAppendExecutionProvider(
+                m_session_options, "XNNPACK", nullptr, nullptr, 0);
+        if (ep_status != nullptr) {
+            std::cout << _INFO_CONSOLE_TEXT << "XNNPACK EP not appended ("
+                      << ort_api->GetErrorMessage(ep_status)
+                      << ") - using the default CPU EP" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            ort_api->ReleaseStatus(ep_status);
+        } else {
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "XNNPACK Execution Provider enabled"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+    }
+#endif
+
     std::cout << _LOG_CONSOLE_BOLD_TEXT << "Loading model: " <<  _INFO_CONSOLE_TEXT << m_onnx_model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
     
     // Check if model file exists

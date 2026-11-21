@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 3)
+set(BUGFIX_VERSION 4)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -93,6 +93,7 @@ set(CMAKE_CXX_EXTENSIONS        OFF)
 # ──────────────────────────────────────────────────────────────
 # Options
 # ──────────────────────────────────────────────────────────────
+option(DE_ANDROID   "Build de_perceive as an Android shared library" OFF)
 option(USE_ONNX_GPU "Enable ONNX Runtime CUDA support" ON)
 option(DDEBUG       "Enable detailed debug output"     OFF)
 option(BUILD_TESTS  "Build test binaries"             OFF)
@@ -110,6 +111,24 @@ option(PERCEIVE_BACKEND_IMX500_UDP "Build the imx500_udp backend (UDP detections
 option(PERCEIVE_BACKEND_HAILO "Build the hailo backend (auto-skipped when HailoRT is absent)" ON)
 option(REQUIRE_HAILO_RT "Fail build when HailoRT (hailo backend) is missing" OFF)
 option(PERCEIVE_BACKEND_RKNN "Build the rknn backend (auto-skipped when the RKNN SDK is absent)" ON)
+
+# ──────────────────────────────────────────────────────────────
+# Android shared-library build (AN-0200)
+# ──────────────────────────────────────────────────────────────
+# Gradle drives this file through deNative/src/main/cpp/CMakeLists.txt with
+# -DDE_ANDROID=ON -DDE_THIRDPARTY_DIR=<deNative third_party out>/<abi>. The
+# phone build is onnx-only: frames arrive over the frame bus, the other
+# backends are compiled out via TEST_MODE.
+if(DE_ANDROID)
+    set(DE_THIRDPARTY_DIR "" CACHE PATH "deNative third_party out/<abi> directory")
+    if(NOT DE_THIRDPARTY_DIR)
+        message(FATAL_ERROR "${Red}DE_ANDROID requires -DDE_THIRDPARTY_DIR=<third_party out>/<abi>${ColourReset}")
+    endif()
+    set(OpenCV_DIR ${DE_THIRDPARTY_DIR}/opencv/sdk/native/jni/abi-${ANDROID_ABI})
+    set(ONNXRUNTIME_ROOT ${DE_THIRDPARTY_DIR} CACHE PATH "ONNX Runtime install root" FORCE)
+    set(TEST_MODE ON)
+    set(USE_ONNX_GPU OFF)
+endif()
 
 # ──────────────────────────────────────────────────────────────
 # Perceive backend availability
@@ -174,6 +193,13 @@ endif()
 # ──────────────────────────────────────────────────────────────
 # Dependencies
 # ──────────────────────────────────────────────────────────────
+# Hosts on CMake >=3.27 lose FindCUDA (CMP0146=NEW) while the installed
+# OpenCVConfig.cmake still calls find_package(CUDA). Keep the legacy
+# module reachable so the Linux build configures; no effect where the
+# policy does not exist (old cmake) or on the Android build (no CUDA).
+if(POLICY CMP0146)
+    cmake_policy(SET CMP0146 OLD)
+endif()
 find_package(Threads REQUIRED)
 find_package(OpenCV 4 REQUIRED)
 
@@ -260,7 +286,16 @@ set(SOURCES ${ALL_SOURCES})
 # de_perceive: built whenever at least one perceive backend is enabled.
 # ──────────────────────────────────────────────────────────────
 if(PERCEIVE_BACKEND_ONNX OR PERCEIVE_BACKEND_IMX500_UDP OR PERCEIVE_BACKEND_HAILO OR PERCEIVE_BACKEND_RKNN)
+if(DE_ANDROID)
+# AN-0200: on Android the module is a shared library libde_perceive.so.
+# libde_host dlopen's it inside the :de_perceive process and drives it
+# through de_module_main / de_module_request_stop (src/main.cpp) - the
+# same hosting contract de_comm / de_mavlink use.
+add_library(de_perceive SHARED ${SOURCES})
+set_target_properties(de_perceive PROPERTIES CXX_VISIBILITY_PRESET hidden)
+else()
 add_executable(de_perceive ${SOURCES})
+endif()
 
 target_include_directories(de_perceive
     PUBLIC
@@ -280,6 +315,17 @@ if(PERCEIVE_BACKEND_ONNX)
     # units that run hailo/rknn/imx500_udp without ONNX Runtime installed.
     # DE_ONNXRUNTIME_LIB sets an explicit library path on such hosts.
     target_link_libraries(de_perceive PRIVATE ${CMAKE_DL_LIBS})
+    if(DE_ANDROID)
+        # On Android the ONNX Runtime Mobile .so must be packaged into the
+        # APK - a DT_NEEDED entry is how Gradle picks it up. The loader's
+        # dlopen("libonnxruntime.so") then resolves the already-loaded
+        # library, so run-time behavior stays identical.
+        target_link_libraries(de_perceive PRIVATE ${ONNXRUNTIME_LIBRARY})
+    endif()
+endif()
+
+if(DE_ANDROID)
+    target_link_libraries(de_perceive PRIVATE log)
 endif()
 
 # Critical for runtime library finding
@@ -301,6 +347,7 @@ target_compile_definitions(de_perceive
         $<$<BOOL:${PERCEIVE_BACKEND_IMX500_UDP}>:PERCEIVE_BACKEND_IMX500_UDP>
         $<$<BOOL:${PERCEIVE_BACKEND_HAILO}>:PERCEIVE_BACKEND_HAILO>
         $<$<BOOL:${PERCEIVE_BACKEND_RKNN}>:PERCEIVE_BACKEND_RKNN>
+        $<$<BOOL:${DE_ANDROID}>:DE_ANDROID>
         __APP__VERSION__=\"${__APP__VERSION__}\"
 )
 
@@ -319,10 +366,12 @@ target_compile_options(de_perceive
         -Wall -Wextra
         -Wno-unused-parameter
         $<$<CONFIG:DEBUG>:-g3 -Og>
-        $<$<CONFIG:RELEASE>:-O3 -march=native -mtune=native>
+        $<$<CONFIG:RELEASE>:-O3>
+        $<$<AND:$<CONFIG:RELEASE>,$<NOT:$<BOOL:${DE_ANDROID}>>>:-march=native -mtune=native>
 )
 
-# Output directory = bin/
+# Output directory = bin/ (Linux only - Gradle owns Android outputs)
+if(NOT DE_ANDROID)
 set_target_properties(de_perceive PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin"
 )
@@ -333,6 +382,7 @@ configure_file(
     "${PROJECT_SOURCE_DIR}/bin/de_perceive.config.module.json"
     COPYONLY
 )
+endif()
 else()
     message(STATUS "Skipping de_perceive target (no perceive backend enabled)")
 endif()

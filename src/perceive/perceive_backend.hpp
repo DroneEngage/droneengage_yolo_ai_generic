@@ -50,6 +50,9 @@ struct BackendConfig
     std::string cam_id;                         // stamped on every observation frame
     std::string source_video_device;            // backends that read V4L2 frames
     std::string output_video_device;
+    // DE_ANDROID only: Unix socket of the frame-bus producer (the Android
+    // v4l2loopback replacement, DISC-05 D2). Replaces source/output device.
+    std::string frame_bus_socket;
     std::string model_path;
     std::vector<std::string> class_names;       // index -> label
     int frame_stride = 1;                       // process every Nth captured frame

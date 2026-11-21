@@ -16,6 +16,12 @@
 #include "../../perceive_backend.hpp"
 #include "../../../helpers/json_nlohmann.hpp"
 
+#ifdef DE_ANDROID
+// The frame bus replaces V4L2 on Android (DISC-05 D2): raw frames arrive
+// through a shared-memory ring the app camera service owns.
+#include "../../../de_common/helpers/frame_bus_client.hpp"
+#endif
+
 using Json_de = nlohmann::json;
 
 namespace de
@@ -47,6 +53,16 @@ public:
     // frame to the sink (empty when nothing was detected), the same path a
     // captured frame takes. cam_id comes from the BackendConfig.
     bool processImage(const cv::Mat& image);
+
+private:
+    // One captured frame in BGR plus its monotonic capture time in us.
+    // Returns false when no usable frame was ready this poll (V4L2 read
+    // error, no newer bus slot, producer down); the impl sleeps the same
+    // way the Linux read-retry does so run() keeps its pacing.
+    bool captureFrame(cv::Mat& frame, uint64_t& tm_capture);
+#ifdef DE_ANDROID
+    cv::Mat busFrameToMat(const de::framebus::FrameView& view);
+#endif
 
 protected:
     // Protected constructor for derived classes
@@ -105,6 +121,11 @@ protected:
     cv::VideoWriter m_video_writer;
     int m_video_fd = -1;
     bool m_virtual_device_opened = false;
+
+#ifdef DE_ANDROID
+    de::framebus::CFrameBusClient m_frame_bus_client;
+    uint64_t m_frame_bus_seq = 0;
+#endif
 
     int m_frame_stride = 5;
     int m_overlay_frames_between_updates = 5;
