@@ -126,6 +126,10 @@ if(DE_ANDROID)
     endif()
     set(OpenCV_DIR ${DE_THIRDPARTY_DIR}/opencv/sdk/native/jni/abi-${ANDROID_ABI})
     set(ONNXRUNTIME_ROOT ${DE_THIRDPARTY_DIR} CACHE PATH "ONNX Runtime install root" FORCE)
+    # The NDK toolchain restricts find_path/find_library to the sysroot, so
+    # seed the results directly (the same way deNative seeds curl/OpenSSL).
+    set(ONNXRUNTIME_INCLUDE_DIR ${DE_THIRDPARTY_DIR}/include CACHE PATH "" FORCE)
+    set(ONNXRUNTIME_LIBRARY ${DE_THIRDPARTY_DIR}/lib/libonnxruntime.so CACHE FILEPATH "" FORCE)
     set(TEST_MODE ON)
     set(USE_ONNX_GPU OFF)
 endif()
