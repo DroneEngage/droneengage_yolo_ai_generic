@@ -330,6 +330,9 @@ endif()
 
 if(DE_ANDROID)
     target_link_libraries(de_perceive PRIVATE log)
+    # pthread_setschedprio needs API 28; minSdk is lower - no-op it the same
+    # way de_comm and de_mavlink do.
+    target_compile_options(de_perceive PRIVATE "-Dpthread_setschedprio(t,p)=0")
 endif()
 
 # Critical for runtime library finding

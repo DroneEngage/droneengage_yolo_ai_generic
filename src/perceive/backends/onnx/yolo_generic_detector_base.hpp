@@ -117,12 +117,12 @@ protected:
     std::set<size_t> m_allowed_class_indices;
     mutable std::mutex m_allowed_class_indices_mutex;
 
+#ifndef DE_ANDROID
     cv::VideoCapture m_video_capture;
     cv::VideoWriter m_video_writer;
     int m_video_fd = -1;
     bool m_virtual_device_opened = false;
-
-#ifdef DE_ANDROID
+#else
     de::framebus::CFrameBusClient m_frame_bus_client;
     uint64_t m_frame_bus_seq = 0;
 #endif

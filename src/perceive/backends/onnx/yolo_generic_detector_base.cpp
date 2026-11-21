@@ -236,19 +236,24 @@ int CYOLOGenericDetectorBase::run()
             }
             else
             {
+#ifndef DE_ANDROID
                 if (m_video_writer.isOpened())
                 {
                     m_video_writer.write(frame);
                 }
+#endif
             }
         }
         else
         {
-            // Passthrough: write raw frame to output device so preview is available
+            // Passthrough: write raw frame to output device so preview is
+            // available. Android has no output device - nothing to do.
+#ifndef DE_ANDROID
             if (m_video_writer.isOpened())
             {
                 m_video_writer.write(frame);
             }
+#endif
         }
     }
 
@@ -623,11 +628,14 @@ void CYOLOGenericDetectorBase::processFrame(cv::Mat& frame, uint64_t tm_capture)
         }
 #endif
 
-        // Write processed frame to output device
+        // Write processed frame to output device (no output device exists
+        // on Android - the writer member is not even compiled in there)
+#ifndef DE_ANDROID
         if (m_video_writer.isOpened())
         {
             m_video_writer.write(frame);
         }
+#endif
     }
     catch (const std::exception& e)
     {
