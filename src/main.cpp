@@ -135,7 +135,7 @@ void initArguments(int argc, char* argv[])
         {0, false, 0, 0}
     };
     
-    GetOptLong gopt(argc, argv, "c:vh", options);
+    GetOptLong gopt(argc, argv, "c:b:vh", options);
 
     while ((opt = gopt.getoption()) != -1) {
         switch (opt) {
