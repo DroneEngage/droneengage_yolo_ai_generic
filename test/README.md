@@ -45,6 +45,16 @@ Displays ONNX Runtime version information.
 - Simple version check
 - Confirms library linkage
 
+### test_model_package
+Unit test for the model package loader (`model_path` = a directory
+with `manifest.json`). Pure C++ - no ONNX Runtime, no camera.
+- Parses and validates manifests, verifies sha256, checks the model
+  format against the backend
+- Verifies the shipped `models/yolo11n` package and its classes in the
+  perceive advert
+- Build: `make run-model-package`, or directly:
+  `g++ -std=c++17 -DPERCEIVE_SOURCE_DIR=\"<repo-root>\" -o test_model_package test_model_package.cpp ../src/de_common/de_databus/cap_schema.cpp`
+
 ## Requirements
 
 - ONNX Runtime GPU 1.18.1 installed at `/opt/onnxruntime-gpu-1.18.1`

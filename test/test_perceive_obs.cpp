@@ -3,7 +3,7 @@
  * @brief integration test: the ONNX backend publishes one observation
  *        frame per processed image carrying EVERY detection.
  *
- * Uses models/yolo11n.onnx and test/data/test-image-640x640.jpg. Built with
+ * Uses models/yolo11n/yolo11n.onnx and test/data/test-image-640x640.jpg. Built with
  * BUILD_TESTS=ON; run with `make run_perceive_tests` in the build dir or
  * ./test/test_perceive_obs [model.onnx] [image.jpg] [config.json].
  *
@@ -27,6 +27,7 @@
 #include "../src/de_common/de_databus/messages.hpp"
 #include "../src/perceive/perceive_backend.hpp"
 #include "../src/perceive/tracking_sink.hpp"
+#include "../src/perceive/model_package.hpp"
 #include "../src/perceive/backends/onnx/yolo_generic_detector_11.hpp"
 #include "../src/perceive/backends/onnx/onnx_backend_factory.hpp"
 
@@ -358,9 +359,33 @@ bool test_factory_and_interface()
     return true;
 }
 
+// AN-0199: the shipped models/yolo11n package loads, verifies and carries
+// the same class list the module config feeds the backend
+bool test_shipped_model_package()
+{
+    std::cout << "Testing: the shipped models/yolo11n package loads..." << std::endl;
+
+    const std::string dir = std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo11n";
+    ASSERT_TRUE(de::perceive::isModelPackageDir(dir));
+
+    de::perceive::ModelPackage pkg;
+    std::string err;
+    ASSERT_TRUE(de::perceive::loadModelPackage(dir, pkg, err));
+    if (!err.empty()) std::cerr << err << std::endl;
+
+    ASSERT_TRUE(pkg.format == "onnx");
+    ASSERT_TRUE(de::perceive::modelFormatMatchesBackend(pkg.format, "onnx"));
+    ASSERT_TRUE(pkg.model_file == dir + "/yolo11n.onnx");
+    ASSERT_EQ(pkg.classes, g_classes);
+
+    std::cout << "passed (" << pkg.name << " v" << pkg.version << ", "
+              << pkg.classes.size() << " classes)" << std::endl;
+    return true;
+}
+
 int main(int argc, char** argv)
 {
-    g_model = (argc > 1) ? argv[1] : std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo11n.onnx";
+    g_model = (argc > 1) ? argv[1] : std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo11n/yolo11n.onnx";
     const std::string image_path = (argc > 2) ? argv[2] : std::string(PERCEIVE_SOURCE_DIR) + "/test/data/test-image-640x640.jpg";
     const std::string config_path = (argc > 3) ? argv[3] : std::string(PERCEIVE_SOURCE_DIR) + "/de_perceive.config.module.json";
 
@@ -382,6 +407,7 @@ int main(int argc, char** argv)
 
     bool ok = true;
 
+    ok &= test_shipped_model_package();
     ok &= test_factory_and_interface();
     ok &= test_all_detections_published();
     ok &= test_one_frame_per_image_and_empty_frames();

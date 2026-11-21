@@ -8,6 +8,7 @@
 #include "../version.hpp"
 #include "perceive_main.hpp"
 #include "perceive_capabilities.hpp"
+#include "model_package.hpp"
 #include "video.hpp"
 #ifdef PERCEIVE_BACKEND_ONNX
 #include "backends/onnx/onnx_backend_factory.hpp"
@@ -161,6 +162,10 @@ bool CPerceive_Main::init()
         }
     }
 
+    // a directory model_path is a model package (AN-0199): manifest.json
+    // supplies the model file, the class list and the integrity hash
+    bool model_package_used = false;
+
     if (backend_needs_model)
     {
         if (!validateField(jsonConfig, "model_path", nlohmann::json::value_t::string))
@@ -172,30 +177,74 @@ bool CPerceive_Main::init()
         }
 
         model_path = jsonConfig["model_path"].get<std::string>();
-        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "model_path: " << _INFO_CONSOLE_TEXT
-                  << model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    }
 
-    if (!validateField(jsonConfig, "class_names", nlohmann::json::value_t::array))
-    {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_ 
-                  << "Missing field or bad array format " << _INFO_CONSOLE_BOLD_TEXT 
-                  << " class_names " << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        exit(1);
-    }
-    
-    m_class_names.clear();
+        if (de::perceive::isModelPackageDir(model_path))
+        {
+            de::perceive::ModelPackage model_package;
+            std::string package_err;
+            if (!de::perceive::loadModelPackage(model_path, model_package, package_err))
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                          << package_err << std::endl;
+                exit(1);
+            }
+            if (!de::perceive::modelFormatMatchesBackend(model_package.format, backend_name))
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                          << "model package format " << _INFO_CONSOLE_BOLD_TEXT
+                          << model_package.format << _NORMAL_CONSOLE_TEXT_
+                          << " cannot be loaded by backend " << _INFO_CONSOLE_BOLD_TEXT
+                          << backend_name << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                exit(1);
+            }
 
-    for (const auto& element : jsonConfig["class_names"]) {
-        if (element.is_string()) {
-            m_class_names.push_back(element.get<std::string>());
-        } else {
-            std::cout << "Warning: Non-string element found in class_names array. Skipping." << std::endl;
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "model package: " << _INFO_CONSOLE_TEXT
+                      << model_package.name << " v" << model_package.version
+                      << " (" << model_package.format << ", sha256 verified, "
+                      << model_package.classes.size() << " classes)"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+            model_path = model_package.model_file;
+            m_class_names = model_package.classes;
+            model_package_used = true;
+
+            if (jsonConfig.contains("class_names"))
+            {
+                std::cout << _LOG_CONSOLE_BOLD_TEXT
+                          << "model package classes are used; class_names in config is ignored"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            }
+        }
+        else
+        {
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "model_path: " << _INFO_CONSOLE_TEXT
+                      << model_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
         }
     }
-    
-    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "class_names: " << _INFO_CONSOLE_TEXT 
-              << "loaded " << m_class_names.size() << " classes." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    if (!model_package_used)
+    {
+        if (!validateField(jsonConfig, "class_names", nlohmann::json::value_t::array))
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                      << "Missing field or bad array format " << _INFO_CONSOLE_BOLD_TEXT
+                      << " class_names " << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            exit(1);
+        }
+
+        m_class_names.clear();
+
+        for (const auto& element : jsonConfig["class_names"]) {
+            if (element.is_string()) {
+                m_class_names.push_back(element.get<std::string>());
+            } else {
+                std::cout << "Warning: Non-string element found in class_names array. Skipping." << std::endl;
+            }
+        }
+
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "class_names: " << _INFO_CONSOLE_TEXT
+                  << "loaded " << m_class_names.size() << " classes." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
 
     de::perceive::BackendConfig backend_config;
     backend_config.source_video_device = source_video_device;
