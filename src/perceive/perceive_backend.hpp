@@ -59,6 +59,7 @@ struct BackendConfig
     int overlay_frames_between_updates = 5;     // de_camera overlay refresh cadence
     bool de_camera_draw = false;
     int external_ai_feed_port = 12347;          // imx500_udp: UDP port carrying detection packets
+    bool use_gpu = true;                        // litert: request the GPU accelerator (falls back to CPU)
 };
 
 class IPerceiveBackend

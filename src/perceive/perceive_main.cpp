@@ -13,6 +13,9 @@
 #ifdef PERCEIVE_BACKEND_ONNX
 #include "backends/onnx/onnx_backend_factory.hpp"
 #endif
+#ifdef PERCEIVE_BACKEND_LITERT
+#include "backends/litert/litert_backend.hpp"
+#endif
 #ifdef PERCEIVE_BACKEND_IMX500_UDP
 #include "backends/imx500_udp/imx500_udp_backend.hpp"
 #endif
@@ -33,6 +36,9 @@ bool CPerceive_Main::init()
     std::string supported_backends;
 #ifdef PERCEIVE_BACKEND_ONNX
     supported_backends += "onnx, ";
+#endif
+#ifdef PERCEIVE_BACKEND_LITERT
+    supported_backends += "litert, ";
 #endif
 #ifdef PERCEIVE_BACKEND_IMX500_UDP
     supported_backends += "imx500_udp, ";
@@ -59,6 +65,9 @@ bool CPerceive_Main::init()
     bool backend_supported = false;
 #ifdef PERCEIVE_BACKEND_ONNX
     backend_supported = backend_supported || (backend_name == "onnx");
+#endif
+#ifdef PERCEIVE_BACKEND_LITERT
+    backend_supported = backend_supported || (backend_name == "litert");
 #endif
 #ifdef PERCEIVE_BACKEND_IMX500_UDP
     backend_supported = backend_supported || (backend_name == "imx500_udp");
@@ -317,6 +326,14 @@ bool CPerceive_Main::init()
         backend_config.external_ai_feed_port = jsonConfig["external_ai_feed_port"].get<int>();
     }
 
+    // litert (AN-0203): "use_gpu": false forces the CPU (XNNPACK)
+    // accelerator - the default requests the GPU delegate with a logged
+    // CPU fallback when it fails.
+    if (jsonConfig.contains("use_gpu") && jsonConfig["use_gpu"].is_boolean())
+    {
+        backend_config.use_gpu = jsonConfig["use_gpu"].get<bool>();
+    }
+
     // optional camera geometry/throughput for the perceive capability advert; 0 = unknown
     if (jsonConfig.contains("fps") && jsonConfig["fps"].is_number())
     {
@@ -381,6 +398,13 @@ bool CPerceive_Main::init()
     if (backend_name == "onnx")
     {
         m_backend = de::perceive::onnx::createOnnxBackend(model_path);
+    }
+    else
+#endif
+#ifdef PERCEIVE_BACKEND_LITERT
+    if (backend_name == "litert")
+    {
+        m_backend = &de::perceive::litert::CLitertBackend::getInstance();
     }
     else
 #endif

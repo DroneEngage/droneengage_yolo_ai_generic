@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 5)
+set(BUGFIX_VERSION 6)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -107,6 +107,10 @@ else()
 endif()
 option(TEST_MODE "Compile out the hailo + imx500_udp + rknn perceive backends" ${TEST_MODE_DEFAULT})
 option(PERCEIVE_BACKEND_ONNX "Build the onnx backend (needs ONNX Runtime)" ON)
+# AN-0203: the litert backend compiles always - LiteRT headers are vendored
+# under src/perceive/backends/litert/include and libLiteRt.so is dlopen'd at
+# run time, so hosts without LiteRT still build and start the module.
+option(PERCEIVE_BACKEND_LITERT "Build the litert backend (LiteRT C API, dlopen'd)" ON)
 option(PERCEIVE_BACKEND_IMX500_UDP "Build the imx500_udp backend (UDP detections in, no video)" ON)
 option(PERCEIVE_BACKEND_HAILO "Build the hailo backend (auto-skipped when HailoRT is absent)" ON)
 option(REQUIRE_HAILO_RT "Fail build when HailoRT (hailo backend) is missing" OFF)
@@ -130,6 +134,11 @@ if(DE_ANDROID)
     # seed the results directly (the same way deNative seeds curl/OpenSSL).
     set(ONNXRUNTIME_INCLUDE_DIR ${DE_THIRDPARTY_DIR}/include CACHE PATH "" FORCE)
     set(ONNXRUNTIME_LIBRARY ${DE_THIRDPARTY_DIR}/lib/libonnxruntime.so CACHE FILEPATH "" FORCE)
+    # AN-0203: LiteRT from the Google Maven AARs vendored by
+    # deNative/third_party/build_deps.sh (litert + litert-gpu, version in
+    # versions.env; headers stay vendored in src/perceive/backends/litert).
+    set(LITERT_LIBRARY ${DE_THIRDPARTY_DIR}/lib/libLiteRt.so CACHE FILEPATH "" FORCE)
+    set(LITERT_GPU_ACCELERATOR_LIBRARY ${DE_THIRDPARTY_DIR}/lib/libLiteRtClGlAccelerator.so CACHE FILEPATH "" FORCE)
     set(TEST_MODE ON)
     set(USE_ONNX_GPU OFF)
 endif()
@@ -264,6 +273,11 @@ if(PERCEIVE_BACKEND_ONNX)
     list(APPEND ALL_SOURCES ${ONNX_SOURCES})
 endif()
 
+if(PERCEIVE_BACKEND_LITERT)
+    file(GLOB LITERT_SOURCES "src/perceive/backends/litert/*.cpp")
+    list(APPEND ALL_SOURCES ${LITERT_SOURCES})
+endif()
+
 # Perceive backends gated by availability/TEST_MODE
 if(PERCEIVE_BACKEND_IMX500_UDP)
     file(GLOB IMX500_UDP_SOURCES "src/perceive/backends/imx500_udp/*.cpp")
@@ -289,7 +303,7 @@ set(SOURCES ${ALL_SOURCES})
 # ──────────────────────────────────────────────────────────────
 # de_perceive: built whenever at least one perceive backend is enabled.
 # ──────────────────────────────────────────────────────────────
-if(PERCEIVE_BACKEND_ONNX OR PERCEIVE_BACKEND_IMX500_UDP OR PERCEIVE_BACKEND_HAILO OR PERCEIVE_BACKEND_RKNN)
+if(PERCEIVE_BACKEND_ONNX OR PERCEIVE_BACKEND_LITERT OR PERCEIVE_BACKEND_IMX500_UDP OR PERCEIVE_BACKEND_HAILO OR PERCEIVE_BACKEND_RKNN)
 if(DE_ANDROID)
 # AN-0200: on Android the module is a shared library libde_perceive.so.
 # libde_host dlopen's it inside the :de_perceive process and drives it
@@ -351,12 +365,35 @@ target_compile_definitions(de_perceive
         $<$<CONFIG:RELEASE>:RELEASE>
         $<$<BOOL:${TEST_MODE}>:TEST_MODE>
         $<$<BOOL:${PERCEIVE_BACKEND_ONNX}>:PERCEIVE_BACKEND_ONNX>
+        $<$<BOOL:${PERCEIVE_BACKEND_LITERT}>:PERCEIVE_BACKEND_LITERT>
         $<$<BOOL:${PERCEIVE_BACKEND_IMX500_UDP}>:PERCEIVE_BACKEND_IMX500_UDP>
         $<$<BOOL:${PERCEIVE_BACKEND_HAILO}>:PERCEIVE_BACKEND_HAILO>
         $<$<BOOL:${PERCEIVE_BACKEND_RKNN}>:PERCEIVE_BACKEND_RKNN>
         $<$<BOOL:${DE_ANDROID}>:DE_ANDROID>
         __APP__VERSION__=\"${__APP__VERSION__}\"
 )
+
+if(PERCEIVE_BACKEND_LITERT)
+    # Vendored LiteRT C API headers (Apache-2.0, see the dir README).
+    target_include_directories(de_perceive PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/perceive/backends/litert/include
+    )
+    target_link_libraries(de_perceive PRIVATE ${CMAKE_DL_LIBS})
+    if(DE_ANDROID)
+        # The litert backend dlopen's libLiteRt.so; the DT_NEEDED entry is
+        # what makes Gradle package it into the APK (same as
+        # libonnxruntime). The GPU accelerator is itself dlopen'd by
+        # libLiteRt when kLiteRtHwAcceleratorGpu is requested - it has no
+        # referenced symbols, so --no-as-needed keeps its DT_NEEDED entry
+        # and the APK carries it too.
+        target_link_libraries(de_perceive PRIVATE
+            ${LITERT_LIBRARY}
+            -Wl,--no-as-needed
+            ${LITERT_GPU_ACCELERATOR_LIBRARY}
+            -Wl,--as-needed
+        )
+    endif()
+endif()
 
 if(PERCEIVE_BACKEND_HAILO)
     target_include_directories(de_perceive PRIVATE ${HAILORT_INCLUDE_DIR})
@@ -468,6 +505,42 @@ if(PERCEIVE_BACKEND_ONNX)
     add_custom_target(run_perceive_tests COMMAND test_perceive_obs DEPENDS test_perceive_obs)
 endif() # PERCEIVE_BACKEND_ONNX
 
+if(PERCEIVE_BACKEND_ONNX AND PERCEIVE_BACKEND_LITERT)
+    # AN-0203: onnx/litert parity test - same classes and boxes (IoU>=0.9)
+    # on test-image-640x640, plus the tflite package load. libLiteRt.so is
+    # dlopen'd; DE_LITERT_LIB points it at the ai-edge-litert wheel's lib.
+    add_executable(test_perceive_litert_obs
+        test/test_perceive_litert_obs.cpp
+        src/perceive/backends/onnx/yolo_generic_detector_base.cpp
+        src/perceive/backends/onnx/yolo_generic_detector_11.cpp
+        src/perceive/backends/onnx/yolo_generic_detector_26.cpp
+        src/perceive/backends/onnx/onnx_backend_factory.cpp
+        src/perceive/backends/onnx/onnx_runtime_loader.cpp
+        src/perceive/backends/litert/litert_backend.cpp
+        src/perceive/backends/litert/litert_runtime_loader.cpp
+        src/de_common/helpers/helpers.cpp
+    )
+    target_include_directories(test_perceive_litert_obs PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/perceive/backends/litert/include
+        ${OpenCV_INCLUDE_DIRS}
+        ${ONNXRUNTIME_INCLUDE_DIR}
+    )
+    target_compile_definitions(test_perceive_litert_obs PRIVATE
+        PERCEIVE_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+    target_link_libraries(test_perceive_litert_obs PRIVATE
+        ${OpenCV_LIBS}
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
+    )
+    set_target_properties(test_perceive_litert_obs PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+        BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
+    )
+endif() # PERCEIVE_BACKEND_ONNX AND PERCEIVE_BACKEND_LITERT
+
 if(PERCEIVE_BACKEND_RKNN)
     # Observation-contract integration test: rknn backend + a .rknn model.
     # Hardware-gated: needs the Rockchip NPU driver + librknnrt at runtime.
@@ -560,6 +633,7 @@ message(STATUS "ONNX Runtime support : ${ONNXRUNTIME_FOUND} (GPU=${USE_ONNX_GPU}
 message(STATUS "OpenCV               : ${OpenCV_VERSION}")
 message(STATUS "Version              : ${__APP__VERSION__}")
 message(STATUS "TEST_MODE            : ${TEST_MODE}")
+message(STATUS "Backend litert       : ${PERCEIVE_BACKEND_LITERT}")
 message(STATUS "Backend imx500_udp   : ${PERCEIVE_BACKEND_IMX500_UDP}")
 message(STATUS "Backend hailo        : ${PERCEIVE_BACKEND_HAILO}")
 message(STATUS "Backend rknn         : ${PERCEIVE_BACKEND_RKNN}")
