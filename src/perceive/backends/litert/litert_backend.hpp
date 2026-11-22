@@ -6,6 +6,7 @@
 #include <vector>
 #include <set>
 #include <mutex>
+#include <atomic>
 #include <cstdint>
 
 #include "litert_runtime_loader.hpp"
@@ -71,6 +72,8 @@ public:
     void detect() override;
     void pause() override;
     void loadAllowedClassIndices(const Json_de& json_array) override;
+    // AN-0202: the thermal governor writes the stride while run() reads it
+    void setFrameStride(const int frame_stride) override { m_frame_stride = frame_stride <= 0 ? 1 : frame_stride; }
     double confidenceFloor() const override { return m_confidence_threshold; }
 
     // Model + sink only (no video devices). init() = initModel() + opening
@@ -147,7 +150,7 @@ private:
     uint64_t m_frame_bus_seq = 0;
 #endif
 
-    int m_frame_stride = 5;
+    std::atomic<int> m_frame_stride{5};
     int m_overlay_frames_between_updates = 5;
     int m_track_process_counter = 0;
     int m_overlay_counter = 0;

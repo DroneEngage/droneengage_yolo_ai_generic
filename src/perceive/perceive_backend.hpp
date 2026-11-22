@@ -82,6 +82,12 @@ public:
     // empty selection = every class
     virtual void loadAllowedClassIndices(const Json_de& json_array) = 0;
 
+    // AN-0202: the thermal governor adjusts the captured-frame skip at
+    // run time. Backends that read frames store it atomically (the
+    // governor thread writes while the capture loop reads); backends
+    // with no frames to stride keep the no-op.
+    virtual void setFrameStride(const int frame_stride) { }
+
     // the backend's own fixed score threshold: detections below it are
     // dropped before the track stage, so a perceive min_conf under it has
     // no extra effect. 0 = no backend-side threshold (e.g. imx500_udp,

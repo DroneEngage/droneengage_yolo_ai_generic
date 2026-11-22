@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 6)
+set(BUGFIX_VERSION 7)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -617,6 +617,23 @@ endif() # PERCEIVE_BACKEND_RKNN
         __APP__VERSION__=\"${__APP__VERSION__}\"
     )
     set_target_properties(test_perceive_capabilities PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+    )
+
+    # AN-0202: the thermal governor step/hysteresis logic + the degraded
+    # fact against the advert's event schema (pure - no device)
+    add_executable(test_perceive_thermal
+        test/test_perceive_thermal.cpp
+        src/perceive/thermal_governor.cpp
+        src/de_common/de_databus/cap_schema.cpp
+    )
+    target_include_directories(test_perceive_thermal PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(test_perceive_thermal PRIVATE
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+    )
+    set_target_properties(test_perceive_thermal PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
     )
 

@@ -59,6 +59,23 @@
         // using its internal overlay library instead of drawing them locally
         "de_camera_draw": true //optional default: false
     },
+
+    // Thermal governor (AN-0202): backs off detection when the unit heats.
+    // On Android it reads AThermal (NDK, API 30+) and falls back to the
+    // app-fed battery temperature in thermal_feed.json; at MODERATE and
+    // above frame_stride rises in steps, at CRITICAL detection pauses and
+    // a perceive_<cam_id>.degraded fact fires on each step edge.
+    // optional, default: enabled on Android, disabled elsewhere
+    //"thermal": {
+    //    "enabled": true,        //optional default: DE_ANDROID
+    //    "poll_ms": 5000,        //optional default: 5000
+    //    "cooldown_samples": 3,  //optional default: 3 - consecutive cooler
+    //                            //reads before stepping down (hysteresis)
+    //    "sim": [2,3,4,3,0]      //optional: injected status sequence, one
+    //                            //per poll, last held - bench verification
+    //                            //without real heat; "sim_level" injects
+    //                            //one fixed level
+    //},
     
     // Specific Module Parameters
     //"source_video_device"         : "/dev/video0",

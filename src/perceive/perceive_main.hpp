@@ -11,6 +11,7 @@
 #include "../de_common/de_databus/de_common_callback.hpp"
 #include "perceive_facade.hpp"
 #include "perceive_backend.hpp"
+#include "thermal_governor.hpp"
 #include "tracking_sink.hpp"
 #include "../helpers/json_nlohmann.hpp"
 
@@ -88,6 +89,11 @@ private:
     void setDetectingLocked(const bool detecting, const Json_de& indices);
     Json_de perceiveLiveRecord() const;
 
+    // AN-0202: the thermal governor poll loop and the step application
+    // (stride + pause + the degraded fact)
+    void thermalGovernorThread();
+    void applyThermalStep(const int status, const de::perceive::CThermalGovernor::Decision& decision);
+
 private:
     // bounded nonce dedupe ring for inbound Sync_EventFire commands
     // (64 entries - same bound as the invoke result cache)
@@ -140,6 +146,24 @@ private:
     std::vector<std::string> m_active_classes;   // empty = every class
     double m_active_min_conf = 0.25;
     CInboundNonceRing m_inbound_nonces;
+
+    // AN-0202: the thermal governor (DISC-05 D8). The poll thread feeds
+    // device samples into the governor; on each step edge the new
+    // frame_stride is pushed into the backend, detection is held at
+    // CRITICAL and the perceive_<cam_id>.degraded fact is fired.
+    // m_thermal_paused and m_applied_frame_stride serialize with the
+    // rest of the applied record on m_perceive_config_mutex.
+    de::perceive::CThermalGovernor m_thermal_governor;
+    bool m_thermal_enabled = false;
+    int m_thermal_poll_ms = 5000;
+    int m_base_frame_stride = 5;
+    std::atomic<int> m_thermal_status{-1};        // last sampled status; -1 = no source
+    bool m_thermal_paused = false;                // the governor's detection hold
+    int m_applied_frame_stride = 0;
+    std::vector<int> m_thermal_sim_levels;        // config "thermal.sim" injection
+    size_t m_thermal_sim_index = 0;
+    std::thread m_thermal_thread;
+    std::atomic<bool> m_thermal_thread_exit{false};
 
     de::perceive::IPerceiveBackend* m_backend = nullptr;
     de::perceive::CTrackingSink m_tracking_sink{this};

@@ -381,6 +381,62 @@ bool CPerceive_Main::init()
     m_default_min_conf = track_config.min_conf;
     m_active_min_conf = track_config.min_conf;
 
+    // AN-0202: the thermal governor (DISC-05 D8). On Android it defaults
+    // on and reads the device thermal status; "thermal.enabled" forces
+    // it on elsewhere too (with "sim" injecting levels for the bench).
+    // The "sim" array feeds one status per poll and holds the last, so a
+    // single run can show every step and the recovery.
+    m_base_frame_stride = backend_config.frame_stride <= 0 ? 1 : backend_config.frame_stride;
+    m_applied_frame_stride = m_base_frame_stride;
+#ifdef DE_ANDROID
+    m_thermal_enabled = true;
+#endif
+    if (jsonConfig.contains("thermal") && jsonConfig["thermal"].is_object())
+    {
+        const Json_de& thermal = jsonConfig["thermal"];
+
+        if (thermal.contains("enabled") && thermal["enabled"].is_boolean())
+        {
+            m_thermal_enabled = thermal["enabled"].get<bool>();
+        }
+        if (thermal.contains("poll_ms") && thermal["poll_ms"].is_number())
+        {
+            m_thermal_poll_ms = thermal["poll_ms"].get<int>();
+        }
+        if (thermal.contains("sim") && thermal["sim"].is_array())
+        {
+            for (const Json_de& level : thermal["sim"])
+            {
+                if (level.is_number())
+                {
+                    m_thermal_sim_levels.push_back(level.get<int>());
+                }
+            }
+        }
+        if (thermal.contains("sim_level") && thermal["sim_level"].is_number_integer())
+        {
+            m_thermal_sim_levels.push_back(thermal["sim_level"].get<int>());
+        }
+    }
+    if (m_thermal_poll_ms <= 0)
+    {
+        m_thermal_poll_ms = 5000;
+    }
+    m_thermal_governor.configure(
+        {m_base_frame_stride,
+         (jsonConfig.contains("thermal") && jsonConfig["thermal"].is_object()
+          && jsonConfig["thermal"].contains("cooldown_samples")
+          && jsonConfig["thermal"]["cooldown_samples"].is_number_integer())
+             ? jsonConfig["thermal"]["cooldown_samples"].get<int>()
+             : 3});
+
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "thermal governor: "
+              << _INFO_CONSOLE_BOLD_TEXT << (m_thermal_enabled ? "enabled" : "disabled")
+              << _LOG_CONSOLE_BOLD_TEXT << " poll_ms=" << _INFO_CONSOLE_BOLD_TEXT << m_thermal_poll_ms
+              << _LOG_CONSOLE_BOLD_TEXT << " base frame_stride=" << _INFO_CONSOLE_BOLD_TEXT << m_base_frame_stride
+              << (m_thermal_sim_levels.empty() ? "" : " (sim levels)")
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
     std::cout << _LOG_CONSOLE_BOLD_TEXT
               << "track: confirm_hits=" << _INFO_CONSOLE_BOLD_TEXT << track_config.confirm_hits
               << _LOG_CONSOLE_BOLD_TEXT << " max_misses=" << _INFO_CONSOLE_BOLD_TEXT << track_config.max_misses
@@ -446,6 +502,12 @@ bool CPerceive_Main::init()
     m_exit_thread = false;
     m_threadDetectorID = std::thread {[this](){ m_backend->run(); }};
 
+    if (m_thermal_enabled)
+    {
+        m_thermal_thread_exit = false;
+        m_thermal_thread = std::thread {[this](){ thermalGovernorThread(); }};
+    }
+
     // Optionally auto-enable detection on startup
     if (validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean) &&
         jsonConfig["auto_enable_detection"].get<bool>() == true)
@@ -460,6 +522,14 @@ bool CPerceive_Main::init()
 
 bool CPerceive_Main::uninit()
 {
+    // stop the governor first so a late step edge cannot call into a
+    // backend that is already being stopped
+    m_thermal_thread_exit = true;
+    if (m_thermal_thread.joinable())
+    {
+        m_thermal_thread.join();
+    }
+
     if (m_backend != nullptr)
     {
         m_backend->stop();
@@ -533,6 +603,13 @@ void CPerceive_Main::setDetectingLocked(const bool detecting, const Json_de& ind
         m_ai_tracker_status = TrackingTarget_STATUS_AI_Recognition_ENABLED;
         m_backend->loadAllowedClassIndices(indices);
         m_backend->detect();
+        if (m_thermal_paused)
+        {
+            // a configure/restore while the governor holds detection
+            // keeps the hold - the thermal step, not the command,
+            // releases it
+            m_backend->pause();
+        }
     }
     else
     {
@@ -779,7 +856,8 @@ void CPerceive_Main::setupCapabilities()
         m_perceive_fps,
         m_perceive_hfov,
         m_default_detecting,
-        m_default_min_conf);
+        m_default_min_conf,
+        m_base_frame_stride);
 
     if (!m_facade.setCapabilities({advert.dump()}))
     {
@@ -805,11 +883,13 @@ void CPerceive_Main::publishPerceiveState()
     std::vector<std::string> active_classes;
     double active_min_conf;
     bool detecting;
+    int applied_frame_stride;
     {
         std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
         active_classes = m_active_classes;
         active_min_conf = m_active_min_conf;
         detecting = m_detecting;
+        applied_frame_stride = m_applied_frame_stride;
     }
 
     m_facade.publishState(
@@ -822,6 +902,91 @@ void CPerceive_Main::publishPerceiveState()
             m_perceive_hfov,
             detecting,
             active_classes,
-            active_min_conf),
+            active_min_conf,
+            applied_frame_stride,
+            m_thermal_status.load()),
         true);
+}
+
+/**
+ * AN-0202: the governor poll loop. Sleeps one poll interval first so
+ * module init and the Java-side thermal_feed writer settle, then feeds
+ * one status sample per interval; an edge applies the step through
+ * applyThermalStep. A source that produces nothing holds the step.
+ */
+void CPerceive_Main::thermalGovernorThread()
+{
+    while (!m_thermal_thread_exit)
+    {
+        for (int elapsed_ms = 0;
+             elapsed_ms < m_thermal_poll_ms && !m_thermal_thread_exit;
+             elapsed_ms += 50)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (m_thermal_thread_exit) break;
+
+        const int status = de::perceive::sampleThermalStatus(
+            m_thermal_sim_levels, m_thermal_sim_index);
+        if (status < 0) continue;
+        m_thermal_status = status;
+
+        const de::perceive::CThermalGovernor::Decision decision =
+            m_thermal_governor.update(status);
+        if (decision.edge)
+        {
+            applyThermalStep(status, decision);
+        }
+    }
+}
+
+/**
+ * Apply one thermal step edge: the new frame_stride goes to the backend,
+ * a CRITICAL step holds detection (releasing resumes it when the
+ * operator still wants it), the perceive_<cam_id>.degraded fact fires
+ * once and the live state republishes the applied stride.
+ */
+void CPerceive_Main::applyThermalStep(const int status,
+                                      const de::perceive::CThermalGovernor::Decision& decision)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+
+        m_applied_frame_stride = decision.stride;
+        const bool was_thermal_paused = m_thermal_paused;
+        m_thermal_paused = decision.pause;
+
+        if (m_backend != nullptr)
+        {
+            m_backend->setFrameStride(decision.stride);
+
+            if (m_detecting)
+            {
+                if (decision.pause && !was_thermal_paused)
+                {
+                    m_backend->pause();
+                }
+                else if (!decision.pause && was_thermal_paused)
+                {
+                    m_backend->detect();
+                }
+            }
+        }
+    }
+
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "thermal: "
+              << _INFO_CONSOLE_BOLD_TEXT << de::perceive::thermalStatusName(status)
+              << " (" << status << ")"
+              << _LOG_CONSOLE_BOLD_TEXT << " -> step " << _INFO_CONSOLE_BOLD_TEXT << decision.step
+              << _LOG_CONSOLE_BOLD_TEXT << " frame_stride=" << _INFO_CONSOLE_BOLD_TEXT << decision.stride
+              << _LOG_CONSOLE_BOLD_TEXT << " paused=" << _INFO_CONSOLE_BOLD_TEXT
+              << (decision.pause ? "true" : "false")
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    m_facade.fireEvent(
+        de::perceive::perceiveNamespace(m_cam_id),
+        "degraded",
+        de::perceive::thermalDegradedPayload(status, decision.stride, decision.pause));
+
+    publishPerceiveState();
 }

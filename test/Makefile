@@ -27,9 +27,9 @@ endif
 # ──────────────────────────────────────────────────────────────
 # Targets
 # ──────────────────────────────────────────────────────────────
-TARGETS = test_cuda check_version test_model_package
+TARGETS = test_cuda check_version test_model_package test_perceive_thermal
 
-.PHONY: all clean test_cuda check_version test_model_package help
+.PHONY: all clean test_cuda check_version test_model_package test_perceive_thermal help
 
 all: $(TARGETS)
 
@@ -49,6 +49,15 @@ check_version: check_version.cpp
 	@echo "Building version check..."
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ $< $(LIBS)
 	@echo "✓ check_version built successfully"
+
+# Pure test - no device, no backend: thermal levels in, stride steps +
+# degraded-fact edges out.
+test_perceive_thermal: test_perceive_thermal.cpp ../src/perceive/thermal_governor.cpp
+	@echo "Building thermal governor test..."
+	$(CXX) $(CXXFLAGS) -o $@ test_perceive_thermal.cpp \
+		../src/perceive/thermal_governor.cpp \
+		../src/de_common/de_databus/cap_schema.cpp
+	@echo "✓ test_perceive_thermal built successfully"
 
 clean:
 	@echo "Cleaning test binaries..."
