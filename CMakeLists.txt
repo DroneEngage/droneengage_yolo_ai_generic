@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 8)
+set(BUGFIX_VERSION 9)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -115,6 +115,7 @@ option(PERCEIVE_BACKEND_IMX500_UDP "Build the imx500_udp backend (UDP detections
 option(PERCEIVE_BACKEND_HAILO "Build the hailo backend (auto-skipped when HailoRT is absent)" ON)
 option(REQUIRE_HAILO_RT "Fail build when HailoRT (hailo backend) is missing" OFF)
 option(PERCEIVE_BACKEND_RKNN "Build the rknn backend (auto-skipped when the RKNN SDK is absent)" ON)
+option(DE_SIM_BUILD "Also build de_perceive_sim, the sim-mode perceive module" OFF)
 
 # ──────────────────────────────────────────────────────────────
 # Android shared-library build (AN-0200)
@@ -267,6 +268,13 @@ file(GLOB ALL_SOURCES
     "src/de_common/helpers/*.cpp"
     "src/perceive/*.cpp"
 )
+
+# main_sim.cpp is the sim-only entry point; the production file list must
+# not see it (its DE_EXPECT_SIM(true) marks the boundary if it is).
+# The glob may store the path in a form list(REMOVE_ITEM) does not match
+# literally, so filter on the file name suffix.
+list(FILTER ALL_SOURCES EXCLUDE REGEX "main_sim\\.cpp$")
+file(GLOB DE_SIM_SOURCES "src/de_common/de_sim/*.cpp")
 
 if(PERCEIVE_BACKEND_ONNX)
     file(GLOB ONNX_SOURCES "src/perceive/backends/onnx/*.cpp")
@@ -426,6 +434,83 @@ configure_file(
     "${PROJECT_SOURCE_DIR}/bin/de_perceive.config.module.json"
     COPYONLY
 )
+endif()
+
+# ──────────────────────────────────────────────────────────────
+# Target – de_perceive_sim (DE-0271)
+# ──────────────────────────────────────────────────────────────
+# The sim build: same sources plus the sim entry point and the de_common
+# sim layer, with DE_SIM_BUILD=1 and PERCEIVE_BACKEND_SIM scoped to this
+# target only. Linux only - Gradle owns the Android build.
+if(DE_SIM_BUILD AND NOT DE_ANDROID)
+
+add_executable(de_perceive_sim
+    ${SOURCES}
+    ${DE_SIM_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp"
+)
+
+target_include_directories(de_perceive_sim
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${OpenCV_INCLUDE_DIRS}
+        ${ONNXRUNTIME_INCLUDE_DIR}
+)
+
+target_link_libraries(de_perceive_sim PRIVATE
+    ${OpenCV_LIBS}
+    Threads::Threads
+    # libonnxruntime and libLiteRt are dlopen'd at run time, never linked.
+    ${CMAKE_DL_LIBS}
+)
+
+if(PERCEIVE_BACKEND_LITERT)
+    target_include_directories(de_perceive_sim PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/perceive/backends/litert/include
+    )
+endif()
+
+if(PERCEIVE_BACKEND_HAILO)
+    target_include_directories(de_perceive_sim PRIVATE ${HAILORT_INCLUDE_DIR})
+    target_link_libraries(de_perceive_sim PRIVATE ${HAILORT_LIBRARY})
+endif()
+
+if(PERCEIVE_BACKEND_RKNN)
+    target_include_directories(de_perceive_sim PRIVATE ${RKNN_INCLUDE_DIR})
+    target_link_libraries(de_perceive_sim PRIVATE ${RKNN_RUNTIME_LIBRARY})
+endif()
+
+target_compile_definitions(de_perceive_sim
+    PRIVATE
+        DE_SIM_BUILD=1
+        PERCEIVE_BACKEND_SIM
+        $<$<BOOL:${DDEBUG}>:DDEBUG>
+        $<$<CONFIG:DEBUG>:DEBUG>
+        $<$<CONFIG:RELEASE>:RELEASE>
+        $<$<BOOL:${TEST_MODE}>:TEST_MODE>
+        $<$<BOOL:${PERCEIVE_BACKEND_ONNX}>:PERCEIVE_BACKEND_ONNX>
+        $<$<BOOL:${PERCEIVE_BACKEND_LITERT}>:PERCEIVE_BACKEND_LITERT>
+        $<$<BOOL:${PERCEIVE_BACKEND_IMX500_UDP}>:PERCEIVE_BACKEND_IMX500_UDP>
+        $<$<BOOL:${PERCEIVE_BACKEND_HAILO}>:PERCEIVE_BACKEND_HAILO>
+        $<$<BOOL:${PERCEIVE_BACKEND_RKNN}>:PERCEIVE_BACKEND_RKNN>
+        __APP__VERSION__=\"${__APP__VERSION__}\"
+)
+
+target_compile_options(de_perceive_sim
+    PRIVATE
+        -Wall -Wextra
+        -Wno-unused-parameter
+        $<$<CONFIG:DEBUG>:-g3 -Og>
+        $<$<CONFIG:RELEASE>:-O3>
+        $<$<CONFIG:RELEASE>:-march=native -mtune=native>
+)
+
+set_target_properties(de_perceive_sim PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin"
+    BUILD_RPATH   "${ONNXRUNTIME_ROOT}/lib"
+    INSTALL_RPATH "${ONNXRUNTIME_ROOT}/lib"
+)
+
 endif()
 else()
     message(STATUS "Skipping de_perceive target (no perceive backend enabled)")
@@ -650,6 +735,7 @@ message(STATUS "ONNX Runtime support : ${ONNXRUNTIME_FOUND} (GPU=${USE_ONNX_GPU}
 message(STATUS "OpenCV               : ${OpenCV_VERSION}")
 message(STATUS "Version              : ${__APP__VERSION__}")
 message(STATUS "TEST_MODE            : ${TEST_MODE}")
+message(STATUS "DE_SIM_BUILD         : ${DE_SIM_BUILD}")
 message(STATUS "Backend litert       : ${PERCEIVE_BACKEND_LITERT}")
 message(STATUS "Backend imx500_udp   : ${PERCEIVE_BACKEND_IMX500_UDP}")
 message(STATUS "Backend hailo        : ${PERCEIVE_BACKEND_HAILO}")

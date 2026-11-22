@@ -25,6 +25,9 @@
 #ifdef PERCEIVE_BACKEND_RKNN
 #include "backends/rknn/rknn_backend.hpp"
 #endif
+#ifdef PERCEIVE_BACKEND_SIM
+// DE-0272 lands backends/sim/perceive_sim.hpp - its include goes here.
+#endif
 
 using namespace de::perceive;
 
@@ -48,6 +51,9 @@ bool CPerceive_Main::init()
 #endif
 #ifdef PERCEIVE_BACKEND_RKNN
     supported_backends += "rknn, ";
+#endif
+#ifdef PERCEIVE_BACKEND_SIM
+    supported_backends += "sim, ";
 #endif
     if (supported_backends.size() >= 2) supported_backends.resize(supported_backends.size() - 2);
 
@@ -77,6 +83,9 @@ bool CPerceive_Main::init()
 #endif
 #ifdef PERCEIVE_BACKEND_RKNN
     backend_supported = backend_supported || (backend_name == "rknn");
+#endif
+#ifdef PERCEIVE_BACKEND_SIM
+    backend_supported = backend_supported || (backend_name == "sim");
 #endif
     if (!backend_supported)
     {
@@ -482,6 +491,17 @@ bool CPerceive_Main::init()
     if (backend_name == "rknn")
     {
         m_backend = &de::perceive::rknn::CRknnBackend::getInstance();
+    }
+    else
+#endif
+#ifdef PERCEIVE_BACKEND_SIM
+    if (backend_name == "sim")
+    {
+        // DE-0272 lands the sim backend; the sim binary recognizes the
+        // name so a sim config fails here instead of as "unsupported".
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Fatal Error: " << _NORMAL_CONSOLE_TEXT_
+                  << "the sim backend is not available yet" << std::endl;
+        return false;
     }
     else
 #endif

@@ -18,6 +18,12 @@ std::string localConfigName = "de_perceive.config.local";
 #include "./de_common/de_databus/udpClient.hpp"
 #include "./de_common/de_databus/de_module.hpp"
 #include "./de_common/helpers/shutdown_signal.hpp"
+#include "./de_common/helpers/de_sim_gate.hpp"
+// NB: de_sim_gate.hpp defines DE_SIM_BUILD=0 when unset, so use #if
+// DE_SIM_BUILD for sim-only code, not #ifdef.
+#if DE_SIM_BUILD
+#include "./de_common/de_sim/de_sim_context.hpp"
+#endif
 #include "perceive/perceive_main.hpp"
 #include "perceive/perceive_parser.hpp"
 
@@ -234,6 +240,17 @@ void init(int argc, char* argv[])
     cConfigFile.initConfigFile(configName.c_str());
     cLocalConfigFile.InitConfigFile(localConfigName.c_str());
 
+    // DE-0271: stop here when the build mode and the sim block disagree -
+    // a production de_perceive must not run with sim.enabled true, and a
+    // sim de_perceive_sim must not run without it.
+    de::sim::verifyStartup(cConfigFile.GetConfigJSON());
+
+#if DE_SIM_BUILD
+    // the one place that loads the "sim" block - every other component
+    // asks de::sim::context() for seed/unit/feed/truth_path
+    de::sim::context().load(cConfigFile.GetConfigJSON());
+#endif
+
     ModuleKey = cLocalConfigFile.getStringField("module_key");
     if (ModuleKey == "")
     {
@@ -268,6 +285,13 @@ void quit_handler(int sig)
     {
     }
 }
+
+#if !DE_SIM_BUILD
+// DE-0271: the production marker exists in a production build only. In a
+// sim build this file still provides moduleMain(); main_sim.cpp holds
+// main() and its own DE_EXPECT_SIM(true).
+DE_EXPECT_SIM(false);
+#endif
 
 int moduleMain(int argc, char* argv[])
 {
@@ -306,8 +330,12 @@ extern "C" __attribute__((visibility("default"))) int de_module_main(int argc, c
     return moduleMain(argc, argv);
 }
 #else
+#if !DE_SIM_BUILD
+// DE-0271: main() lives here in the production build; the sim build's
+// main() is in main_sim.cpp - both reach this file's moduleMain().
 int main(int argc, char* argv[])
 {
     return moduleMain(argc, argv);
 }
+#endif
 #endif
