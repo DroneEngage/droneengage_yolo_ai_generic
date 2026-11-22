@@ -16,10 +16,19 @@
     // "imx500_udp" (IMX500/rpicam-apps detections over UDP, no video/model needed;
     //             set "external_ai_feed_port" below; a degenerate packet w=0/h=0
     //             means "nothing seen"),
+    // "litert" (LiteRT/TFLite, model_path = .tflite file; dlopen's libLiteRt.so
+    //           so it needs no install on Linux. On Android it asks for the GPU
+    //           accelerator first and falls back to CPU (XNNPACK) with a log
+    //           line when the GPU delegate fails),
     // "hailo" (HailoRT on Pi5+Hailo8L, model_path = .hef file; built only when
     //          HailoRT is installed and TEST_MODE is off).
     // Required.
     "backend": "onnx",
+
+    // litert only: request the GPU accelerator (default true). false forces
+    // the CPU (XNNPACK) accelerator.
+    // optional, default: true
+    //"use_gpu": true,
 
     // imx500_udp only: UDP port the AI-camera postprocessor sends detections to.
     // optional, default: 12347
