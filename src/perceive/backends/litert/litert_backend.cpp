@@ -27,6 +27,8 @@ static bool g_cpu_fallback_tried = false;
 // is set, the fallback logic treats the backend as running on the GPU.
 static int  g_forced_run_failures = 0;
 static bool g_simulate_gpu = false;
+// Test hook: the next N compileModel() calls fail (DE-0260).
+static int  g_forced_compile_failures = 0;
 
 namespace de { namespace perceive { namespace litert {
 void testForceRunFailures(const int count)
@@ -35,6 +37,10 @@ void testForceRunFailures(const int count)
     g_simulate_gpu = count > 0;
     g_consecutive_run_failures = 0;
     g_cpu_fallback_tried = false;
+}
+void testForceCompileFailures(const int count)
+{
+    g_forced_compile_failures = count;
 }
 }}}
 
@@ -521,7 +527,10 @@ void CLitertBackend::loadAllowedClassIndices(const Json_de& json_array)
 /**
  * DE-0257: the GPU run failed several times in a row (for example after a
  * lost GPU context). Recompile the model for the CPU (XNNPACK) and go on.
- * One attempt only - a failed recompile leaves the backend as it was.
+ * One attempt only. DE-0260: the CPU model compiles FIRST - a failed
+ * recompile keeps the old model and its buffers, so the backend still has
+ * a usable state and infer() reports failure on it instead of running
+ * against nothing.
  */
 void CLitertBackend::switchToCpu()
 {
@@ -533,15 +542,25 @@ void CLitertBackend::switchToCpu()
               << kGpuRunFailuresBeforeCpu << " times in a row - switching to the CPU (XNNPACK) accelerator"
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    destroyIoBuffers();
-    if (m_compiled_model != nullptr)
+    const LiteRtCompiledModel previous_model = m_compiled_model;
+    if (!compileModel(kLiteRtHwAcceleratorCpu, "cpu"))
     {
-        api->DestroyCompiledModel(m_compiled_model);
-        m_compiled_model = nullptr;
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
+                  << "LiteRT CPU fallback failed - keeping the previous model; inference reports failure"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        g_consecutive_run_failures = 0;
+        return;
     }
-    if (!compileModel(kLiteRtHwAcceleratorCpu, "cpu") || !createIoBuffers())
+
+    destroyIoBuffers();
+    if (previous_model != nullptr)
     {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "LiteRT CPU fallback failed"
+        api->DestroyCompiledModel(previous_model);
+    }
+    if (!createIoBuffers())
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
+                  << "LiteRT CPU fallback failed - io buffers unusable; inference reports failure"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
     g_consecutive_run_failures = 0;
@@ -808,6 +827,14 @@ void CLitertBackend::publishOverlay(const std::vector<Json_de>& detections)
 bool CLitertBackend::compileModel(LiteRtHwAcceleratorSet accelerators, const char* accelerator_name)
 {
     const LiteRtApi* api = de::perceive::litert::api();
+
+    if (g_forced_compile_failures > 0)
+    {
+        --g_forced_compile_failures;   // simulated compile failure (test hook)
+        std::cout << _INFO_CONSOLE_TEXT << "LiteRT compile for accelerator '"
+                  << accelerator_name << "' failed (simulated)" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
 
     if (m_compile_options == nullptr)
     {

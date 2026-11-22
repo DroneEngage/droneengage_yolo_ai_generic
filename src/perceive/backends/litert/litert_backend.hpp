@@ -33,6 +33,9 @@ namespace litert
 // context would; the backend then takes the GPU -> CPU fallback path.
 void testForceRunFailures(int count);
 
+// DE-0260 test hook: make the next `count` compileModel() calls fail.
+void testForceCompileFailures(int count);
+
 /**
  * @brief The "litert" perceive backend: TFLite models through the LiteRT
  *        C API (AN-0203, DISC-05 D3 phase 2).

@@ -327,6 +327,44 @@ bool test_runtime_gpu_failure_falls_back_to_cpu()
     return true;
 }
 
+// DE-0260: when the CPU recompile inside switchToCpu fails the backend
+// must keep a usable state - the old compiled model stays and the next
+// successful run produces detections again. The old code destroyed the
+// model first, so inference was dead until a restart.
+bool test_runtime_cpu_recompile_failure_keeps_model()
+{
+    std::cout << "Testing: failed CPU recompile keeps the old model..." << std::endl;
+
+    if (!de::perceive::litert::runtimeAvailable())
+    {
+        std::cout << "SKIP: libLiteRt.so not on the loader path (DE_LITERT_LIB unset)" << std::endl;
+        return true;
+    }
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::perceive::litert::CLitertBackend::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo11n_tflite/yolo11n.tflite"), &sink));
+
+    // GPU-mode run failures push it into switchToCpu; the CPU recompile
+    // is forced to fail.
+    de::perceive::litert::testForceRunFailures(3);
+    de::perceive::litert::testForceCompileFailures(1);
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_TRUE(!backend.processImage(g_image));   // the run fails
+    }
+    ASSERT_EQ(sink.frames.size(), (size_t) 0);
+
+    // Forced failures are exhausted - the kept model still runs.
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 1);
+    ASSERT_TRUE(!sink.frames[0].obs.empty());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
 int main(int argc, char** argv)
 {
     const std::string image_path = (argc > 1) ? argv[1] : std::string(PERCEIVE_SOURCE_DIR) + "/test/data/test-image-640x640.jpg";
@@ -354,6 +392,7 @@ int main(int argc, char** argv)
     ok &= test_litert_backend_contract();
     ok &= test_onnx_litert_parity();
     ok &= test_runtime_gpu_failure_falls_back_to_cpu();
+    ok &= test_runtime_cpu_recompile_failure_keeps_model();
 
     if (ok)
     {
