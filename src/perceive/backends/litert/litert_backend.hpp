@@ -29,6 +29,10 @@ namespace perceive
 namespace litert
 {
 
+// DE-0257 test hook: make the next `count` runs fail as a lost GPU
+// context would; the backend then takes the GPU -> CPU fallback path.
+void testForceRunFailures(int count);
+
 /**
  * @brief The "litert" perceive backend: TFLite models through the LiteRT
  *        C API (AN-0203, DISC-05 D3 phase 2).
@@ -102,6 +106,7 @@ private:
     bool createIoBuffers();
     void destroyIoBuffers();
     void logCompiledModelErrors();
+    void switchToCpu();   // DE-0257: run-time GPU -> CPU fallback
 
     bool infer(const cv::Mat& frame, std::vector<Json_de>& detections);
     cv::Mat preprocessFrame(const cv::Mat& frame);

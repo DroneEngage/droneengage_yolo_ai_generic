@@ -16,6 +16,28 @@
 
 using namespace de::perceive::litert;
 
+// DE-0257: run-time GPU -> CPU fallback. After this many consecutive failed
+// runs on the GPU the model is recompiled for the CPU (XNNPACK).
+static const int kGpuRunFailuresBeforeCpu = 3;
+
+// The backend is a singleton, so plain file-static state is enough.
+static int  g_consecutive_run_failures = 0;
+static bool g_cpu_fallback_tried = false;
+// Test hook: the next N runs fail as if the GPU lost its context. While it
+// is set, the fallback logic treats the backend as running on the GPU.
+static int  g_forced_run_failures = 0;
+static bool g_simulate_gpu = false;
+
+namespace de { namespace perceive { namespace litert {
+void testForceRunFailures(const int count)
+{
+    g_forced_run_failures = count;
+    g_simulate_gpu = count > 0;
+    g_consecutive_run_failures = 0;
+    g_cpu_fallback_tried = false;
+}
+}}}
+
 bool CLitertBackend::initModel(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
 {
     m_config = config;
@@ -497,6 +519,35 @@ void CLitertBackend::loadAllowedClassIndices(const Json_de& json_array)
 }
 
 /**
+ * DE-0257: the GPU run failed several times in a row (for example after a
+ * lost GPU context). Recompile the model for the CPU (XNNPACK) and go on.
+ * One attempt only - a failed recompile leaves the backend as it was.
+ */
+void CLitertBackend::switchToCpu()
+{
+    g_cpu_fallback_tried = true;
+    g_simulate_gpu = false;
+    const LiteRtApi* api = de::perceive::litert::api();
+
+    std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "LiteRT GPU inference failed "
+              << kGpuRunFailuresBeforeCpu << " times in a row - switching to the CPU (XNNPACK) accelerator"
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    destroyIoBuffers();
+    if (m_compiled_model != nullptr)
+    {
+        api->DestroyCompiledModel(m_compiled_model);
+        m_compiled_model = nullptr;
+    }
+    if (!compileModel(kLiteRtHwAcceleratorCpu, "cpu") || !createIoBuffers())
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "LiteRT CPU fallback failed"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    g_consecutive_run_failures = 0;
+}
+
+/**
  * Runs the model on one frame and returns every detection above the
  * confidence threshold after NMS. Returns false when inference could not run.
  */
@@ -535,12 +586,28 @@ bool CLitertBackend::infer(const cv::Mat& frame, std::vector<Json_de>& detection
 
     LiteRtTensorBuffer inputs[1]  = { m_input_buffer };
     LiteRtTensorBuffer outputs[1] = { m_output_buffer };
-    if (api->RunCompiledModel(m_compiled_model, 0, 1, inputs, 1, outputs) != kLiteRtStatusOk)
+    bool run_ok = false;
+    if (g_forced_run_failures > 0)
+    {
+        --g_forced_run_failures;   // simulated run-time failure (test hook)
+    }
+    else
+    {
+        run_ok = (api->RunCompiledModel(m_compiled_model, 0, 1, inputs, 1, outputs) == kLiteRtStatusOk);
+    }
+    if (!run_ok)
     {
         std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "LiteRT inference failed" << _NORMAL_CONSOLE_TEXT_ << std::endl;
         logCompiledModelErrors();
+
+        if ((m_active_accelerator == "gpu" || g_simulate_gpu) && !g_cpu_fallback_tried
+            && ++g_consecutive_run_failures >= kGpuRunFailuresBeforeCpu)
+        {
+            switchToCpu();
+        }
         return false;
     }
+    g_consecutive_run_failures = 0;
 
     void* output_addr = nullptr;
     if (api->LockTensorBuffer(m_output_buffer, &output_addr, kLiteRtTensorBufferLockModeRead) != kLiteRtStatusOk

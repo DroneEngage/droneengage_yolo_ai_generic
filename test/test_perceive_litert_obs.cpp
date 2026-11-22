@@ -294,6 +294,39 @@ bool test_onnx_litert_parity()
     return true;
 }
 
+// DE-0257: three failed runs make the backend recompile for the CPU, then
+// detections come back.
+bool test_runtime_gpu_failure_falls_back_to_cpu()
+{
+    std::cout << "Testing: run-time GPU failure -> CPU fallback..." << std::endl;
+
+    if (!de::perceive::litert::runtimeAvailable())
+    {
+        std::cout << "SKIP: libLiteRt.so not on the loader path (DE_LITERT_LIB unset)" << std::endl;
+        return true;
+    }
+
+    CollectingSink sink;
+    BackendGuard guard;
+    auto& backend = de::perceive::litert::CLitertBackend::getInstance();
+    ASSERT_TRUE(backend.initModel(makeConfig(std::string(PERCEIVE_SOURCE_DIR) + "/models/yolo11n_tflite/yolo11n.tflite"), &sink));
+
+    de::perceive::litert::testForceRunFailures(3);
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_TRUE(!backend.processImage(g_image));   // the run fails
+    }
+    ASSERT_EQ(sink.frames.size(), (size_t) 0);
+
+    ASSERT_TRUE(backend.activeAccelerator() == "cpu");
+    ASSERT_TRUE(backend.processImage(g_image));
+    ASSERT_EQ(sink.frames.size(), (size_t) 1);
+    ASSERT_TRUE(!sink.frames[0].obs.empty());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
 int main(int argc, char** argv)
 {
     const std::string image_path = (argc > 1) ? argv[1] : std::string(PERCEIVE_SOURCE_DIR) + "/test/data/test-image-640x640.jpg";
@@ -320,6 +353,7 @@ int main(int argc, char** argv)
     ok &= test_tflite_model_package();
     ok &= test_litert_backend_contract();
     ok &= test_onnx_litert_parity();
+    ok &= test_runtime_gpu_failure_falls_back_to_cpu();
 
     if (ok)
     {
