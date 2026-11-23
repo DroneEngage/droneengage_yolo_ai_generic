@@ -26,7 +26,7 @@ UDP on `external_ai_feed_port`, no video/model), `"litert"` (LiteRT/TFLite,
 GPU accelerator with logged CPU fallback; `.tflite` `model_path`,
 `"use_gpu"` config key — see `wiki/litert-backend.md`), `"hailo"`, or
 `"rknn"` (when compiled in). Integration test:
-`BUILD_TESTS=ON` then `make run_perceive_tests` (needs `models/yolo11n.onnx`);
+`BUILD_TESTS=ON` then `make run_perceive_tests` (needs the `models/yolo11n/` model package — `manifest.json` inside);
 `test/test_perceive_hailo_obs` (NMS->obs builder) and
 `test/test_perceive_imx500_udp` (recorded UDP packet -> obs) run on x86.
 On hosts whose `/usr/local` OpenCV needs a CUDA cmake config, pass
