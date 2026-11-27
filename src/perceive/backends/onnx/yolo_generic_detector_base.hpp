@@ -20,7 +20,11 @@
 #ifdef DE_ANDROID
 // The frame bus replaces V4L2 on Android (DISC-05 D2): raw frames arrive
 // through a shared-memory ring the app camera service owns.
-#include "../../../de_common/helpers/frame_bus_client.hpp"
+#include "../../../de_common/de_framebus/frame_bus_client.hpp"
+#else
+// CA-0066: on Linux the frame-bus source is a de_capture channel socket
+// (group B) - CFrameBusChannelCapture lives in perceive/video.hpp.
+#include "../../video.hpp"
 #endif
 
 using Json_de = nlohmann::json;
@@ -125,10 +129,17 @@ protected:
     cv::VideoWriter m_video_writer;
     int m_video_fd = -1;
     bool m_virtual_device_opened = false;
+    // CA-0066: the de_capture channel source - live frames when
+    // m_source_is_frame_bus is set, m_video_capture otherwise.
+    de::tracker::CFrameBusChannelCapture m_frame_bus_capture;
 #else
     de::framebus::CFrameBusClient m_frame_bus_client;
     uint64_t m_frame_bus_seq = 0;
 #endif
+    // CA-0066: true when live frames arrive on the frame bus - always on
+    // Android, on Linux only when source=framebus fills
+    // BackendConfig.frame_bus_socket.
+    bool m_source_is_frame_bus = false;
 
     std::atomic<int> m_frame_stride{5};
     int m_overlay_frames_between_updates = 5;

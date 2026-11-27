@@ -77,6 +77,23 @@
     //                            //one fixed level
     //},
     
+    // Live input transport (CA-0066): "v4l2" (default) reads
+    // source_video_device/source_video_device_name as today.
+    // "framebus" reads a de_capture channel socket instead - the capture
+    // module owns the camera and hands over ring frames; no v4l2loopback
+    // input/output devices are needed in that mode. onnx and litert
+    // support it; hailo and rknn refuse it.
+    // optional, default: "v4l2"
+    //"source": "v4l2",
+
+    // framebus only: the channel socket path - either "frame_bus_socket"
+    // directly, or "frame_bus_channel" resolved to
+    // <frame_bus_socket_dir>/<channel>.sock (the name de_capture gives
+    // its channel sockets). cam_id defaults to the channel name.
+    //"frame_bus_socket": "/tmp/de_capture/stream.sock",
+    //"frame_bus_channel": "stream",
+    //"frame_bus_socket_dir": "/tmp/de_capture",   //optional default
+
     // Specific Module Parameters
     //"source_video_device"         : "/dev/video0",
     //"output_video_device"         : "/dev/video4",

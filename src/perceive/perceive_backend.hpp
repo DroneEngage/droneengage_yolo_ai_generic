@@ -50,8 +50,11 @@ struct BackendConfig
     std::string cam_id;                         // stamped on every observation frame
     std::string source_video_device;            // backends that read V4L2 frames
     std::string output_video_device;
-    // DE_ANDROID only: Unix socket of the frame-bus producer (the Android
-    // v4l2loopback replacement, DISC-05 D2). Replaces source/output device.
+    // Unix socket the frames arrive on instead of V4L2. On Android: the
+    // frame-bus producer socket (the v4l2loopback replacement, DISC-05
+    // D2). On Linux (CA-0066): a de_capture channel socket, set by
+    // source=framebus - empty means the V4L2 path. Replaces the
+    // source/output devices either way.
     std::string frame_bus_socket;
     std::string model_path;
     std::vector<std::string> class_names;       // index -> label

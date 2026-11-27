@@ -65,6 +65,15 @@ struct OutTensor {
 
 bool CHailoBackend::init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
 {
+    // CA-0066: the hailo backend reads V4L2 only - source=framebus is a
+    // config error here, not a backend feature.
+    if (!config.frame_bus_socket.empty())
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "hailo backend does not support source=framebus"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+
     m_config = config;
     m_sink = sink;
     m_class_names = config.class_names;

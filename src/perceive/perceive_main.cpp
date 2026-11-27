@@ -132,8 +132,69 @@ bool CPerceive_Main::init()
                   << frame_bus_socket << _NORMAL_CONSOLE_TEXT_
                   << std::endl;
 #else
+        // CA-0066: "source" picks the live input transport - "v4l2"
+        // (default, the pipeline as today) or "framebus" (a de_capture
+        // channel socket, group B protocol in de_framebus/PROTOCOL.md).
+        std::string video_source = "v4l2";
+        if (jsonConfig.contains("source") && jsonConfig["source"].is_string())
+        {
+            video_source = jsonConfig["source"].get<std::string>();
+        }
+        if (video_source != "v4l2" && video_source != "framebus")
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                      << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                      << "invalid source " << _ERROR_CONSOLE_TEXT_ << video_source
+                      << _INFO_CONSOLE_TEXT << " - expected v4l2 or framebus"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            return false;
+        }
+        const bool source_is_framebus = (video_source == "framebus");
+
+        if (source_is_framebus)
+        {
+            // the channel socket path: "frame_bus_socket" names it
+            // directly; "frame_bus_channel" resolves to
+            // <frame_bus_socket_dir>/<channel>.sock - the name de_capture
+            // gives its channel listen sockets (default dir
+            // /tmp/de_capture).
+            if (jsonConfig.contains("frame_bus_socket") && jsonConfig["frame_bus_socket"].is_string())
+            {
+                frame_bus_socket = jsonConfig["frame_bus_socket"].get<std::string>();
+            }
+            else if (jsonConfig.contains("frame_bus_channel") && jsonConfig["frame_bus_channel"].is_string())
+            {
+                std::string socket_dir = "/tmp/de_capture";
+                if (jsonConfig.contains("frame_bus_socket_dir") && jsonConfig["frame_bus_socket_dir"].is_string())
+                {
+                    socket_dir = jsonConfig["frame_bus_socket_dir"].get<std::string>();
+                }
+                frame_bus_socket = socket_dir + "/"
+                                 + jsonConfig["frame_bus_channel"].get<std::string>() + ".sock";
+            }
+
+            if (frame_bus_socket.empty())
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                          << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                          << CConfigFile::getInstance().getFileName()
+                          << " source=framebus needs field "
+                          << _ERROR_CONSOLE_TEXT_ << "[frame_bus_socket or frame_bus_channel]"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                return false;
+            }
+
+            std::cout << _LOG_CONSOLE_BOLD_TEXT
+                      << "Using framebus channel socket:" << _INFO_CONSOLE_BOLD_TEXT
+                      << frame_bus_socket << _NORMAL_CONSOLE_TEXT_
+                      << std::endl;
+
+            // the annotated/passthrough writer stays closed on the bus
+            // path - output_video_device is not read here.
+        }
+
         // Resolve source video device by name if provided
-        if (jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
+        if (!source_is_framebus && jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
         {
             const std::string source_name = jsonConfig["source_video_device_name"].get<std::string>();
             const int source_index = de::tracker::CVideo::findVideoDeviceIndex(source_name);
@@ -146,7 +207,7 @@ bool CPerceive_Main::init()
             }
         }
 
-        if (source_video_device.empty())
+        if (!source_is_framebus && source_video_device.empty())
         {
             if (!jsonConfig.contains("source_video_device"))
             {
@@ -170,7 +231,7 @@ bool CPerceive_Main::init()
         }
 
         // Resolve output video device by name if provided
-        if (jsonConfig.contains("output_video_device_name") && jsonConfig["output_video_device_name"].is_string())
+        if (!source_is_framebus && jsonConfig.contains("output_video_device_name") && jsonConfig["output_video_device_name"].is_string())
         {
             const std::string output_name = jsonConfig["output_video_device_name"].get<std::string>();
             const int output_index = de::tracker::CVideo::findVideoDeviceIndex(output_name);
@@ -183,7 +244,7 @@ bool CPerceive_Main::init()
             }
         }
 
-        if (output_video_device.empty())
+        if (!source_is_framebus && output_video_device.empty())
         {
             if (!jsonConfig.contains("output_video_device"))
             {
@@ -302,9 +363,16 @@ bool CPerceive_Main::init()
     backend_config.overlay_frames_between_updates = 5;
     backend_config.de_camera_draw = false;
 
-    // the physical camera the frames come from; defaults to the source device
+    // the physical camera the frames come from; defaults to the source
+    // device - under source=framebus to the requested channel name
     backend_config.cam_id = source_video_device;
-    if (jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
+    if (!frame_bus_socket.empty()
+        && jsonConfig.contains("frame_bus_channel") && jsonConfig["frame_bus_channel"].is_string())
+    {
+        backend_config.cam_id = jsonConfig["frame_bus_channel"].get<std::string>();
+    }
+    if (frame_bus_socket.empty()
+        && jsonConfig.contains("source_video_device_name") && jsonConfig["source_video_device_name"].is_string())
     {
         backend_config.cam_id = jsonConfig["source_video_device_name"].get<std::string>();
     }

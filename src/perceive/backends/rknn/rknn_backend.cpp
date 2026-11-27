@@ -122,6 +122,15 @@ bool CRknnBackend::initModel(const de::perceive::BackendConfig& config, de::perc
 
 bool CRknnBackend::init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
 {
+    // CA-0066: the rknn backend reads V4L2 only - source=framebus is a
+    // config error here, not a backend feature.
+    if (!config.frame_bus_socket.empty())
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn backend does not support source=framebus"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+
     if (!initModel(config, sink))
     {
         return false;

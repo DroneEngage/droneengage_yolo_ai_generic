@@ -30,6 +30,7 @@ bool CYOLOGenericDetectorBase::initModel(const de::perceive::BackendConfig& conf
     m_frame_stride = config.frame_stride <= 0 ? 1 : config.frame_stride;
     m_overlay_frames_between_updates = config.overlay_frames_between_updates <= 0 ? 1 : config.overlay_frames_between_updates;
     m_de_camera_draw = config.de_camera_draw;
+    m_source_is_frame_bus = !config.frame_bus_socket.empty();
     m_exit_thread = false;
     m_is_detection_active = false;
     m_object_found = false;
@@ -92,6 +93,22 @@ bool CYOLOGenericDetectorBase::init(const de::perceive::BackendConfig& config, d
     // only the observation path.
     return true;
 #else
+    if (m_source_is_frame_bus)
+    {
+        // CA-0066: a de_capture channel socket replaces V4L2 - the same
+        // contract Android gets: a failed connect is not fatal, the bus
+        // may come up after the module and read() reconnects. The
+        // annotated/passthrough writer stays closed on the bus path.
+        std::cout << _INFO_CONSOLE_TEXT << "Connecting to frame bus channel: " << _LOG_CONSOLE_BOLD_TEXT
+                  << config.frame_bus_socket << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        if (!m_frame_bus_capture.open(config.frame_bus_socket, 0, 0))
+        {
+            std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus not reachable yet - capture loop will retry"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+        return true;
+    }
+
     // Try opening camera via V4L2 backend first, then fallback to index
     std::cout << _INFO_CONSOLE_TEXT << "Opening source video device: " << _LOG_CONSOLE_BOLD_TEXT 
               << m_source_video_device << _NORMAL_CONSOLE_TEXT_ << std::endl;
@@ -200,6 +217,7 @@ bool CYOLOGenericDetectorBase::uninit()
 #ifdef DE_ANDROID
     m_frame_bus_client.close();
 #else
+    m_frame_bus_capture.close();
     if (m_video_capture.isOpened())
     {
         m_video_capture.release();
@@ -381,9 +399,18 @@ cv::Mat CYOLOGenericDetectorBase::busFrameToMat(const de::framebus::FrameView& v
     }
 }
 #else
-/** Linux frame input: a V4L2 read, unchanged. */
+/** Linux frame input: a de_capture channel read when source=framebus,
+ *  a V4L2 read otherwise. */
 bool CYOLOGenericDetectorBase::captureFrame(cv::Mat& frame, uint64_t& tm_capture)
 {
+    if (m_source_is_frame_bus)
+    {
+        // read() waits on the ring's write_seq futex word and reconnects
+        // when the manager closes the socket - false is one failed
+        // read, the same shape an empty V4L2 read gives the loop.
+        return m_frame_bus_capture.read(frame, tm_capture);
+    }
+
     if (!m_video_capture.read(frame))
     {
         std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to read frame" << _NORMAL_CONSOLE_TEXT_ << std::endl;

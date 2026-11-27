@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 10)
+set(BUGFIX_VERSION 11)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -265,15 +265,19 @@ endif()
 file(GLOB ALL_SOURCES
     "src/*.cpp"
     "src/de_common/de_databus/*.cpp"
+    "src/de_common/de_framebus/*.cpp"
     "src/de_common/helpers/*.cpp"
     "src/perceive/*.cpp"
 )
 
 # main_sim.cpp is the sim-only entry point; the production file list must
 # not see it (its DE_EXPECT_SIM(true) marks the boundary if it is).
+# frame_bus_test_producer.cpp is a standalone CLI - it carries its own
+# main() and must stay out of the module link.
 # The glob may store the path in a form list(REMOVE_ITEM) does not match
 # literally, so filter on the file name suffix.
 list(FILTER ALL_SOURCES EXCLUDE REGEX "main_sim\\.cpp$")
+list(FILTER ALL_SOURCES EXCLUDE REGEX "frame_bus_test_producer\\.cpp$")
 file(GLOB DE_SIM_SOURCES "src/de_common/de_sim/*.cpp")
 
 if(PERCEIVE_BACKEND_ONNX)
@@ -565,6 +569,7 @@ if(PERCEIVE_BACKEND_ONNX)
         src/perceive/backends/onnx/yolo_generic_detector_26.cpp
         src/perceive/backends/onnx/onnx_backend_factory.cpp
         src/perceive/backends/onnx/onnx_runtime_loader.cpp
+        src/perceive/video.cpp
         src/de_common/helpers/helpers.cpp
     )
     target_include_directories(test_perceive_obs PRIVATE
@@ -603,6 +608,7 @@ if(PERCEIVE_BACKEND_ONNX AND PERCEIVE_BACKEND_LITERT)
         src/perceive/backends/onnx/onnx_runtime_loader.cpp
         src/perceive/backends/litert/litert_backend.cpp
         src/perceive/backends/litert/litert_runtime_loader.cpp
+        src/perceive/video.cpp
         src/de_common/helpers/helpers.cpp
     )
     target_include_directories(test_perceive_litert_obs PRIVATE
