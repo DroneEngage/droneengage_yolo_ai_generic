@@ -8,11 +8,15 @@
     ./build_with_tests.sh      # DEBUG + BUILD_TESTS=ON
 
 Out-of-source in `build/`. One binary: `bin/de_perceive` — the config key
-`"backend"` selects onnx / imx500_udp / hailo / rknn.
+`"backend"` selects onnx / imx500_udp / litert / hailo / rknn.
+`DE_SIM_BUILD=ON` also builds `bin/de_perceive_sim`; `DE_ANDROID=ON`
+builds an Android shared library instead.
 
 ## CMake options
 
 - `USE_ONNX_GPU` (default ON) — enable ONNX Runtime CUDA support.
+- `DE_ANDROID` (default OFF) — Android shared-library build.
+- `DE_SIM_BUILD` (default OFF) — also build `de_perceive_sim`.
 - `DDEBUG` (default OFF) — detailed debug.
 - `BUILD_TESTS` (default OFF) — build test binaries under `test/`.
 - `REQUIRE_RKNN_SDK` (default OFF) — fail the build when the RKNN SDK
@@ -21,6 +25,10 @@ Out-of-source in `build/`. One binary: `bin/de_perceive` — the config key
 - `TEST_MODE` (default ON on non-ARM hosts, OFF on aarch64/arm) — compile
   out the `hailo`, `imx500_udp` and `rknn` backends so the module builds on
   x86 dev machines without the hardware pieces.
+- `PERCEIVE_BACKEND_ONNX` (default ON) — ONNX Runtime backend; needs the
+  ONNX Runtime install.
+- `PERCEIVE_BACKEND_LITERT` (default ON) — LiteRT/TFLite backend (C API
+  dlopen'd; see `wiki/litert-backend.md`).
 - `PERCEIVE_BACKEND_IMX500_UDP` (default ON) — UDP-detection backend;
   portable (plain sockets), forced OFF by `TEST_MODE`.
 - `PERCEIVE_BACKEND_HAILO` / `REQUIRE_HAILO_RT` — the `hailo` backend is
