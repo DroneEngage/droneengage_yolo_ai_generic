@@ -50,6 +50,25 @@ On hosts whose `/usr/local` OpenCV needs a CUDA cmake config, pass
   (`"backend": "rknn"`; same `de_perceive` binary).
 - `de_perceive.config.local` — instance identity.
 
+Settings that must match other modules (full list:
+`../.agents/wiki/agents_config.md` → *Unit consistency checklist*):
+
+- **`cam_id`** — must equal the `cam_id` of a `de_camera` `camera_list`
+  entry. The overlay (6539) goes to target `t` = this `cam_id`; de_camera
+  drops a target that matches no camera, with no log line. Symptom: the
+  WebClient AI eye turns red but no box shows on the video. The start
+  log prints it: `backend:… cam_id:… de_camera_draw:…`.
+- **Bus socket folder** — `main.cpp` does not pass `unix_socket_dir` to
+  `cModule.init`, so that key has no effect here. The folder comes only
+  from `DE_UNIX_SOCKET_DIR`, else `/run/de_comm` / `/tmp/de_comm`. On a
+  unit with its own folder, start it as
+  `DE_UNIX_SOCKET_DIR=/tmp/de_comm_<unit> ./de_perceive -c …`. Symptom
+  when wrong: `sendto failed: No such file or directory` and
+  AI-Generic-Detection shows OFFLINE. Check the `CModule::init - Using
+  Unix socket. broker:…` log line.
+- **After a restart** detection starts with `Loaded 0 allowed class
+  indices`; turn detection on again from the WebClient.
+
 ## Source layout & docs
 
 `src/` — `main.cpp` (single entry; backend picked by config),
