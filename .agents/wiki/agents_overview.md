@@ -54,15 +54,23 @@ Settings that must match other modules (full list:
 `../.agents/wiki/agents_config.md` → *Unit consistency checklist*):
 
 - **`cam_id`** — must equal the `cam_id` of a `de_camera` `camera_list`
-  entry. The overlay (6539) goes to target `t` = this `cam_id`; de_camera
-  drops a target that matches no camera, with no log line. Symptom: the
-  WebClient AI eye turns red but no box shows on the video. The start
-  log prints it: `backend:… cam_id:… de_camera_draw:…`.
-- **Bus socket folder** — `main.cpp` does not pass `unix_socket_dir` to
-  `cModule.init`, so that key has no effect here. The folder comes only
-  from `DE_UNIX_SOCKET_DIR`, else `/run/de_comm` / `/tmp/de_comm`. On a
-  unit with its own folder, start it as
-  `DE_UNIX_SOCKET_DIR=/tmp/de_comm_<unit> ./de_perceive -c …`. Symptom
+  entry. The overlay (6539) target `t` comes from
+  `de::camera::resolveOverlayTarget`: `overlay_target`, else `cam_id`,
+  else `output_video_device_name`, `output_video_device`,
+  `source_video_device_name`, `source_video_device`. Without a `cam_id`
+  the target is a device name (`DE-CAM1`, `DE-TRK`), which a frame-bus
+  camera never matches. de_camera drops it and logs once:
+  `overlay target '<t>' matched no camera stream on this module`.
+  Symptom: the WebClient AI eye turns red but no box shows. The start
+  log prints `Overlay target t:<t>` — compare it with the de_camera
+  `cam_id`.
+- **Bus socket folder** — from 1.0.11.1 (CA-0082) the `unix_socket_dir`
+  key works like in de_comm/de_camera; empty falls back to
+  `DE_UNIX_SOCKET_DIR`, else `/run/de_comm` / `/tmp/de_comm`. Older
+  builds ignore the key and, like 1.0.2.0 on the RPI4 rig, may ignore
+  the env var too. With an older build on a unit with its own folder,
+  start it as `DE_UNIX_SOCKET_DIR=/tmp/de_comm_<unit> ./de_perceive -c …`.
+  Symptom
   when wrong: `sendto failed: No such file or directory` and
   AI-Generic-Detection shows OFFLINE. Check the `CModule::init - Using
   Unix socket. broker:…` log line.
