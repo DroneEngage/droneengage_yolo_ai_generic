@@ -27,7 +27,15 @@ GPU accelerator with logged CPU fallback; `.tflite` `model_path`,
 `"use_gpu"` config key — see `wiki/litert-backend.md`), `"hailo"`, or
 `"rknn"` (when compiled in).
 
-Frame input is V4L2 by default; `camera.source: "framebus"` +
+Frame input: the code default is V4L2, but the **packaged
+`de_perceive.config.module.json` selects the frame bus** (CA-0081 —
+de_capture is the only deployment method): `source: "framebus"`,
+`frame_bus_channel: "trk"` (follows the streamed camera),
+`frame_bus_socket_dir: "/tmp/de_capture"`, `cam_id: "cam0"` (matches the
+packaged de_camera camera). The V4L2 device keys stay commented, for
+development only. The rknn and hailo backends refuse the frame bus, so
+`de_yolo_ai_generic_rknn.config.module.json` still reads V4L2.
+`source: "framebus"` +
 `frame_bus_socket` (or `frame_bus_channel` + `frame_bus_socket_dir`)
 makes the video backends consume a **de_capture channel socket**
 (CA-0066, `src/perceive/framebus_channel.hpp` — a port of the group-B

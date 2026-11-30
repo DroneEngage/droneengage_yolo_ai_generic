@@ -36,8 +36,13 @@
 
     // Camera the frames come from; stamped on every observation message and
     // used by the geo projector to pick the camera mount.
-    // optional, default: source_video_device_name, else source_video_device
-    //"cam_id": "DE-TRK",
+    // optional, default: the frame_bus_channel name (framebus), else
+    // source_video_device_name, else source_video_device.
+    // CA-0081: it is also the CAMERA_OVERLAY_ACTION target "t" - it must
+    // equal the cam_id of a de_camera camera_list entry, or de_camera
+    // drops the boxes ("overlay target ... matched no camera stream").
+    // "cam0" matches the packaged de_camera camera (Main, cam_id cam0).
+    "cam_id": "cam0",
 
     // Track stage (the only temporal filter): a detection is published only once
     // it belongs to a confirmed track, and always carries its stable "trk" id.
@@ -83,22 +88,27 @@
     // module owns the camera and hands over ring frames; no v4l2loopback
     // input/output devices are needed in that mode. onnx and litert
     // support it; hailo and rknn refuse it.
+    // CA-0081: de_capture is the only deployment method - the packaged
+    // config reads the frame bus. "v4l2" stays for development only.
     // optional, default: "v4l2"
-    //"source": "v4l2",
+    "source": "framebus",
 
     // framebus only: the channel socket path - either "frame_bus_socket"
     // directly, or "frame_bus_channel" resolved to
     // <frame_bus_socket_dir>/<channel>.sock (the name de_capture gives
     // its channel sockets). cam_id defaults to the channel name.
-    //"frame_bus_socket": "/tmp/de_capture/stream.sock",
-    //"frame_bus_channel": "stream",
-    //"frame_bus_socket_dir": "/tmp/de_capture",   //optional default
+    // "trk" follows the camera the GCS streams (policy follow_stream in
+    // the packaged de_capture config).
+    //"frame_bus_socket": "/tmp/de_capture/trk.sock",
+    "frame_bus_channel": "trk",
+    "frame_bus_socket_dir": "/tmp/de_capture",   //optional default
 
-    // Specific Module Parameters
+    // Development only (direct device input, source "v4l2"): the old
+    // v4l2loopback chain. Not used by any packaged setup.
     //"source_video_device"         : "/dev/video0",
     //"output_video_device"         : "/dev/video4",
-    "source_video_device_name"    : "DE-TRK",
-    "output_video_device_name"    : "DE-AI",
+    //"source_video_device_name"    : "DE-TRK",
+    //"output_video_device_name"    : "DE-AI",
     
     // AI-MODEL
     "model_path": "yolo11n.onnx",
