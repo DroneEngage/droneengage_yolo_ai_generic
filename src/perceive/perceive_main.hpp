@@ -94,6 +94,12 @@ private:
     void thermalGovernorThread();
     void applyThermalStep(const int status, const de::perceive::CThermalGovernor::Decision& decision);
 
+    // DE-0278: the runtime thermal.enabled toggle (perceive.configure's
+    // thermal_enabled param). setThermalEnabledLocked expects the caller
+    // to hold m_perceive_config_mutex.
+    void setThermalEnabled(const bool enabled);
+    void setThermalEnabledLocked(const bool enabled);
+
 private:
     // bounded nonce dedupe ring for inbound Sync_EventFire commands
     // (64 entries - same bound as the invoke result cache)
@@ -153,8 +159,16 @@ private:
     // CRITICAL and the perceive_<cam_id>.degraded fact is fired.
     // m_thermal_paused and m_applied_frame_stride serialize with the
     // rest of the applied record on m_perceive_config_mutex.
+    // DE-0278: the thread always runs - m_thermal_enabled gates the
+    // governing, not the sampling, so a disabled governor still reports
+    // the device level. m_thermal_reset_pending asks the poll thread to
+    // reset the governor (single writer); m_thermal_kick wakes the poll
+    // sleep so a re-enable samples at once.
     de::perceive::CThermalGovernor m_thermal_governor;
-    bool m_thermal_enabled = false;
+    std::atomic<bool> m_thermal_enabled{false};
+    bool m_config_thermal_enabled = false;         // the config-file default restore returns to
+    std::atomic<bool> m_thermal_reset_pending{false};
+    std::atomic<bool> m_thermal_kick{false};
     int m_thermal_poll_ms = 5000;
     int m_base_frame_stride = 5;
     std::atomic<int> m_thermal_status{-1};        // last sampled status; -1 = no source

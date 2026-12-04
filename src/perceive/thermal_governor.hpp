@@ -185,6 +185,19 @@ public:
         return decision;
     }
 
+    /**
+     * @brief back to the NORMAL step (DE-0278): called on the poll thread
+     *        when the governor is re-enabled after a runtime disable, so
+     *        the step does not jump back to the pre-disable value. A
+     *        still-hot unit re-escalates on the next sample - escalation
+     *        has no hysteresis.
+     */
+    void reset ()
+    {
+        m_step = THERMAL_STEP_NORMAL;
+        m_cooler_samples = 0;
+    }
+
     int step()   const { return m_step; }
     int stride() const { return thermalStrideForStep(m_base_stride, m_step); }
 

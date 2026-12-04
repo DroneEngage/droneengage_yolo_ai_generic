@@ -499,6 +499,9 @@ bool CPerceive_Main::init()
     {
         m_thermal_poll_ms = 5000;
     }
+    // DE-0278: the config-file value is the unit default that
+    // perceive.restore returns to
+    m_config_thermal_enabled = m_thermal_enabled.load();
     m_thermal_governor.configure(
         {m_base_frame_stride,
          (jsonConfig.contains("thermal") && jsonConfig["thermal"].is_object()
@@ -590,11 +593,11 @@ bool CPerceive_Main::init()
     m_exit_thread = false;
     m_threadDetectorID = std::thread {[this](){ m_backend->run(); }};
 
-    if (m_thermal_enabled)
-    {
-        m_thermal_thread_exit = false;
-        m_thermal_thread = std::thread {[this](){ thermalGovernorThread(); }};
-    }
+    // DE-0278: the poll thread always runs - the enable flag gates the
+    // governing, so a runtime perceive.configure thermal_enabled toggle
+    // applies without a restart
+    m_thermal_thread_exit = false;
+    m_thermal_thread = std::thread {[this](){ thermalGovernorThread(); }};
 
     // Optionally auto-enable detection on startup
     if (validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean) &&
@@ -797,6 +800,8 @@ void CPerceive_Main::restorePerceiveDefault()
         m_backend->loadAllowedClassIndices(Json_de::array());
 
         setDetectingLocked(m_default_detecting, Json_de::array());
+        // DE-0278: the thermal governor returns to its config-file state
+        setThermalEnabledLocked(m_config_thermal_enabled);
         m_active_classes.clear();
         m_active_min_conf = m_default_min_conf;
     }
@@ -816,7 +821,10 @@ Json_de CPerceive_Main::perceiveLiveRecord() const
         {{"cam_id", m_cam_id},
          {"detecting", m_detecting},
          {"classes", m_active_classes},
-         {"min_conf", m_active_min_conf}});
+         {"min_conf", m_active_min_conf},
+         {"thermal_enabled", m_thermal_enabled.load()},
+         {"thermal_paused", m_thermal_paused},
+         {"thermal_status", m_thermal_status.load()}});
 }
 
 /**
@@ -842,12 +850,29 @@ Json_de CPerceive_Main::onCapabilityInvoke(const std::string& id, const std::str
 
     if (act == "configure")
     {
-        if (!applyPerceiveOverride(params.value("classes", Json_de::array()),
-                                   params.contains("min_conf") && params["min_conf"].is_number(),
-                                   params.value("min_conf", 0.0),
-                                   err))
+        // DE-0278: thermal_enabled toggles the governor; a thermal-only
+        // configure leaves the class/stride record alone
+        const bool has_classes = params.contains("classes") && params["classes"].is_array();
+        const bool has_thermal_enabled = params.contains("thermal_enabled")
+            && params["thermal_enabled"].is_boolean();
+        if (!has_classes && !has_thermal_enabled)
+        {
+            err = "perceive.configure needs a classes array and/or thermal_enabled";
+            return Json_de::object();
+        }
+
+        if (has_classes
+            && !applyPerceiveOverride(params["classes"],
+                                      params.contains("min_conf") && params["min_conf"].is_number(),
+                                      params.value("min_conf", 0.0),
+                                      err))
         {
             return Json_de::object();
+        }
+
+        if (has_thermal_enabled)
+        {
+            setThermalEnabled(params["thermal_enabled"].get<bool>());
         }
         return perceiveLiveRecord();
     }
@@ -908,12 +933,25 @@ void CPerceive_Main::onEventCommand(const Json_de& cmd)
         return;
     }
 
-    if (!payload.contains("classes") || !payload["classes"].is_array())
+    const bool has_classes = payload.contains("classes") && payload["classes"].is_array();
+    const bool has_thermal_enabled = payload.contains("thermal_enabled")
+        && payload["thermal_enabled"].is_boolean();
+
+    if (!has_classes && !has_thermal_enabled)
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "perceive.configure event ignored: "
-                  << "payload has no classes array" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                  << "payload has no classes array or thermal_enabled"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return;
     }
+
+    // DE-0278: the governor toggle applies on its own - a thermal-only
+    // configure leaves the class/stride record alone
+    if (has_thermal_enabled)
+    {
+        setThermalEnabled(payload["thermal_enabled"].get<bool>());
+    }
+    if (!has_classes) return;
 
     const bool has_min_conf = payload.contains("min_conf") && payload["min_conf"].is_number();
     std::string err;
@@ -945,7 +983,8 @@ void CPerceive_Main::setupCapabilities()
         m_perceive_hfov,
         m_default_detecting,
         m_default_min_conf,
-        m_base_frame_stride);
+        m_base_frame_stride,
+        m_thermal_enabled.load());
 
     if (!m_facade.setCapabilities({advert.dump()}))
     {
@@ -972,12 +1011,14 @@ void CPerceive_Main::publishPerceiveState()
     double active_min_conf;
     bool detecting;
     int applied_frame_stride;
+    bool thermal_paused;
     {
         std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
         active_classes = m_active_classes;
         active_min_conf = m_active_min_conf;
         detecting = m_detecting;
         applied_frame_stride = m_applied_frame_stride;
+        thermal_paused = m_thermal_paused;
     }
 
     m_facade.publishState(
@@ -992,7 +1033,9 @@ void CPerceive_Main::publishPerceiveState()
             active_classes,
             active_min_conf,
             applied_frame_stride,
-            m_thermal_status.load()),
+            m_thermal_status.load(),
+            m_thermal_enabled.load(),
+            thermal_paused),
         true);
 }
 
@@ -1001,29 +1044,54 @@ void CPerceive_Main::publishPerceiveState()
  * module init and the Java-side thermal_feed writer settle, then feeds
  * one status sample per interval; an edge applies the step through
  * applyThermalStep. A source that produces nothing holds the step.
+ * DE-0278: the loop samples even while the governor is disabled so the
+ * published state still shows the device level; m_thermal_kick wakes
+ * the sleep early (a runtime re-enable samples at once).
  */
 void CPerceive_Main::thermalGovernorThread()
 {
     while (!m_thermal_thread_exit)
     {
         for (int elapsed_ms = 0;
-             elapsed_ms < m_thermal_poll_ms && !m_thermal_thread_exit;
+             elapsed_ms < m_thermal_poll_ms && !m_thermal_thread_exit
+                                          && !m_thermal_kick.load();
              elapsed_ms += 50)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
+        m_thermal_kick = false;
         if (m_thermal_thread_exit) break;
 
         const int status = de::perceive::sampleThermalStatus(
             m_thermal_sim_levels, m_thermal_sim_index);
         if (status < 0) continue;
+
+        // a level change republishes even without a step edge so the
+        // webclient sees the live thermal state (DE-0278)
+        const bool level_changed = (status != m_thermal_status.load());
         m_thermal_status = status;
 
-        const de::perceive::CThermalGovernor::Decision decision =
-            m_thermal_governor.update(status);
-        if (decision.edge)
+        if (m_thermal_enabled.load())
         {
-            applyThermalStep(status, decision);
+            if (m_thermal_reset_pending.exchange(false))
+            {
+                // re-enabled after a runtime disable: start from NORMAL;
+                // a still-hot unit re-escalates on this sample
+                m_thermal_governor.reset();
+            }
+
+            const de::perceive::CThermalGovernor::Decision decision =
+                m_thermal_governor.update(status);
+            if (decision.edge)
+            {
+                applyThermalStep(status, decision);
+                continue;
+            }
+        }
+
+        if (level_changed)
+        {
+            publishPerceiveState();
         }
     }
 }
@@ -1039,6 +1107,13 @@ void CPerceive_Main::applyThermalStep(const int status,
 {
     {
         std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+
+        if (!m_thermal_enabled.load())
+        {
+            // disabled between the sample and this edge - the toggle,
+            // not the governor, owns the stride now
+            return;
+        }
 
         m_applied_frame_stride = decision.stride;
         const bool was_thermal_paused = m_thermal_paused;
@@ -1075,6 +1150,55 @@ void CPerceive_Main::applyThermalStep(const int status,
         de::perceive::perceiveNamespace(m_cam_id),
         "degraded",
         de::perceive::thermalDegradedPayload(status, decision.stride, decision.pause));
+
+    publishPerceiveState();
+}
+
+/**
+ * DE-0278: the runtime thermal.enabled toggle. Caller holds
+ * m_perceive_config_mutex. Off releases the governor's hold now - the
+ * base stride returns and detection resumes when the operator still
+ * wants it - and flags the poll thread to reset the governor (the poll
+ * thread is the governor's single writer), so a re-enable starts from
+ * NORMAL instead of jumping back to the pre-disable step. The sampling
+ * keeps running so the published state still shows the device level.
+ */
+void CPerceive_Main::setThermalEnabledLocked(const bool enabled)
+{
+    m_thermal_enabled = enabled;
+    if (!enabled)
+    {
+        m_thermal_reset_pending = true;
+        m_thermal_paused = false;
+        m_applied_frame_stride = m_base_frame_stride;
+
+        if (m_backend != nullptr)
+        {
+            m_backend->setFrameStride(m_base_frame_stride);
+            if (m_detecting)
+            {
+                m_backend->detect();    // release the governor's hold
+            }
+        }
+    }
+    else
+    {
+        // sample now, not at the next poll boundary
+        m_thermal_kick = true;
+    }
+}
+
+void CPerceive_Main::setThermalEnabled(const bool enabled)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+        setThermalEnabledLocked(enabled);
+    }
+
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "thermal governor "
+              << _INFO_CONSOLE_BOLD_TEXT << (enabled ? "enabled" : "disabled")
+              << _LOG_CONSOLE_BOLD_TEXT << " by perceive.configure"
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
     publishPerceiveState();
 }

@@ -62,7 +62,8 @@ inline nlohmann::json buildPerceiveAdvert (
     const double hfov,
     const bool detecting,
     const double min_conf,
-    const int frame_stride = 0)
+    const int frame_stride = 0,
+    const bool thermal_enabled = false)
 {
   using Json_de = nlohmann::json;
 
@@ -107,7 +108,9 @@ inline nlohmann::json buildPerceiveAdvert (
                   {{"desc", "apply a runtime perception override: restrict the "
                             "reported classes to the given labels and optionally "
                             "set the confidence gate; an empty classes list "
-                            "pauses reporting (perceive nothing)"},
+                            "pauses reporting (perceive nothing). "
+                            "thermal_enabled toggles the thermal governor "
+                            "without a restart (DE-0278)"},
                    {"params",
                     Json_de::object(
                         {{"classes",
@@ -122,6 +125,13 @@ inline nlohmann::json buildPerceiveAdvert (
                                {"max", 1.0},
                                {"optional", true},
                                {"desc", "track confidence gate; absent keeps the current value"}})},
+                         {"thermal_enabled",
+                          Json_de::object(
+                              {{"type", "bool"},
+                               {"optional", true},
+                               {"desc", "thermal governor on/off at run time; absent keeps "
+                                        "the current value. Off releases the governor's "
+                                        "detection hold and restores the base frame_stride"}})},
                          {"cam",
                           Json_de::object(
                               {{"type", "string"},
@@ -192,6 +202,18 @@ inline nlohmann::json buildPerceiveAdvert (
                    {"default", -1},
                    {"desc", "device thermal status on the AThermal scale 0-6; "
                             "-1 = no thermal source on this unit"}})},
+             {"thermal_enabled",
+              Json_de::object(
+                  {{"type", "bool"},
+                   {"default", thermal_enabled},
+                   {"desc", "thermal governor enabled; DE-0278 - toggled at run "
+                            "time by perceive.configure's thermal_enabled param"}})},
+             {"thermal_paused",
+              Json_de::object(
+                  {{"type", "bool"},
+                   {"default", false},
+                   {"desc", "the governor holds detection (critical heat); "
+                            "the reason the eye stays grey"}})},
              {"fps",
               Json_de::object(
                   {{"type", "number"},
@@ -221,7 +243,9 @@ inline nlohmann::json perceiveStatePayload (
     const std::vector<std::string>& active_classes,
     const double min_conf,
     const int frame_stride = 0,
-    const int thermal_status = -1)
+    const int thermal_status = -1,
+    const bool thermal_enabled = false,
+    const bool thermal_paused = false)
 {
   return nlohmann::json::object(
       {{"cam_id", cam_id},
@@ -232,6 +256,8 @@ inline nlohmann::json perceiveStatePayload (
        {"min_conf", min_conf},
        {"frame_stride", frame_stride},
        {"thermal_status", thermal_status},
+       {"thermal_enabled", thermal_enabled},
+       {"thermal_paused", thermal_paused},
        {"fps", fps},
        {"hfov", hfov}});
 }

@@ -171,6 +171,37 @@ bool test_degraded_fact_edges()
     return true;
 }
 
+bool test_governor_reset()
+{
+    std::cout << "Testing: reset() returns the governor to NORMAL (DE-0278)..." << std::endl;
+
+    // the runtime thermal_enabled toggle calls reset() on re-enable: a
+    // paused/throttled governor must not jump back to its old step
+    CThermalGovernor governor({5, 3});
+    governor.update(THERMAL_LEVEL_CRITICAL);    // step 3, paused
+    ASSERT_TRUE(governor.step() == 3);
+
+    governor.reset();
+    ASSERT_TRUE(governor.step() == 0);
+    ASSERT_TRUE(governor.stride() == 5);
+
+    // after reset a still-hot unit re-escalates on the next sample
+    const CThermalGovernor::Decision d = governor.update(THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(d.step == 3 && d.pause && d.edge);
+
+    // and a mid-cooldown reset keeps no leftover cool count
+    governor.update(THERMAL_LEVEL_SEVERE);      // step 2
+    governor.update(THERMAL_LEVEL_NONE);        // cool count 1
+    governor.update(THERMAL_LEVEL_NONE);        // cool count 2
+    governor.reset();
+    governor.update(THERMAL_LEVEL_SEVERE);      // step 2 again
+    CThermalGovernor::Decision d2 = governor.update(THERMAL_LEVEL_NONE);
+    ASSERT_TRUE(d2.step == 2 && !d2.edge);      // count restarted at 1, not 3
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
 bool test_battery_temp_mapping()
 {
     std::cout << "Testing: battery temperature fallback mapping..." << std::endl;
@@ -224,11 +255,28 @@ bool test_advert_degraded_event()
     ASSERT_TRUE(advert["state"].contains("thermal_status"));
     ASSERT_TRUE(advert["state"].value("thermal_status", Json_de{})["default"] == -1);
 
+    // DE-0278: the runtime toggle - configure declares an optional
+    // thermal_enabled bool and the state carries enabled + paused
+    const Json_de& configure_params = advert["actions"]["configure"]["params"];
+    ASSERT_TRUE(configure_params.contains("thermal_enabled"));
+    ASSERT_TRUE(configure_params["thermal_enabled"].value("optional", false) == true);
+    ASSERT_TRUE(configure_params["thermal_enabled"].value("type", "") == "bool");
+    ASSERT_TRUE(advert["state"].contains("thermal_enabled"));
+    ASSERT_TRUE(advert["state"].contains("thermal_paused"));
+
+    // a combined classes + thermal configure validates against the advert
+    Json_de filled_cfg;
+    ASSERT_TRUE(de::comm::capCheckParams(configure_params,
+        Json_de{{"classes", {"person"}}, {"thermal_enabled", false}},
+        filled_cfg).empty());
+
     // and the published state carries them
     const Json_de state = de::perceive::perceiveStatePayload(
         "back", "litert", CLASSES, 10.0, 62.0, true, {}, 0.25, 10, 3);
     ASSERT_TRUE(state.value("frame_stride", -1) == 10);
     ASSERT_TRUE(state.value("thermal_status", -1) == 3);
+    ASSERT_TRUE(state.contains("thermal_enabled") && state["thermal_enabled"].is_boolean());
+    ASSERT_TRUE(state.contains("thermal_paused") && state["thermal_paused"].is_boolean());
 
     std::cout << "passed" << std::endl;
     return true;
@@ -241,6 +289,7 @@ int main()
     ok &= test_step_mapping();
     ok &= test_hysteresis();
     ok &= test_unknown_holds_step();
+    ok &= test_governor_reset();
     ok &= test_degraded_fact_edges();
     ok &= test_battery_temp_mapping();
     ok &= test_advert_degraded_event();
