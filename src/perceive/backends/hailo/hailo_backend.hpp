@@ -2,8 +2,9 @@
 #define PERCEIVE_HAILO_BACKEND_H
 
 /**
- * @brief de_perceive backend "hailo": V4L2 capture -> HailoRT (HEF model,
- * NMS on chip) -> observations. Ported from droneengage_yolo_ai yolo_ai.cpp.
+ * @brief de_perceive backend "hailo": frame input (de_capture frame bus, or
+ * V4L2 for development) -> HailoRT (HEF model, NMS on chip) ->
+ * observations. Ported from droneengage_yolo_ai yolo_ai.cpp.
  *
  * Compiled only when PERCEIVE_BACKEND_HAILO is defined (HailoRT found and
  * TEST_MODE off); on other hosts the backend is not part of the binary.
@@ -16,6 +17,7 @@
 #include <atomic>
 
 #include "../../perceive_backend.hpp"
+#include "../../video.hpp"   // CA-0087: CFrameBusChannelCapture
 
 namespace de
 {
@@ -66,6 +68,12 @@ private:
 
     std::string m_source_video_device;
     std::string m_output_video_device;
+
+    // CA-0087: source=framebus - frames come from a de_capture channel
+    // socket; no V4L2 input or output device is opened.
+    bool m_source_is_frame_bus = false;
+    std::string m_frame_bus_socket;
+    de::tracker::CFrameBusChannelCapture m_frame_bus_capture;
     std::string m_hef_model_path;
     std::vector<std::string> m_class_names;
 

@@ -65,14 +65,11 @@ struct OutTensor {
 
 bool CHailoBackend::init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
 {
-    // CA-0066: the hailo backend reads V4L2 only - source=framebus is a
-    // config error here, not a backend feature.
-    if (!config.frame_bus_socket.empty())
-    {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "hailo backend does not support source=framebus"
-                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        return false;
-    }
+    // CA-0087: source=framebus reads a de_capture channel socket (the same
+    // CFrameBusChannelCapture the onnx backend uses). V4L2 stays for
+    // development only.
+    m_source_is_frame_bus = !config.frame_bus_socket.empty();
+    m_frame_bus_socket = config.frame_bus_socket;
 
     m_config = config;
     m_sink = sink;
@@ -238,8 +235,28 @@ int CHailoBackend::run()
     size_t input_frame_size = infer_model->input(input_name)->get_frame_size();
     fprintf(stderr, "Input tensor name: %s, frame size: %zu bytes (for %dx%d input)\n", input_name.c_str(), input_frame_size, nnWidth, nnHeight);
 
-    // --- OpenCV Camera Initialization ---
+    // --- Frame input ---
     cv::VideoCapture video_capture;
+    int original_frame_width = 0;
+    int original_frame_height = 0;
+    int video_fd = -1;
+    cv::Mat yuv_output_frame;
+    size_t output_yuv_frame_size = 0;
+
+    if (m_source_is_frame_bus) {
+        // CA-0087: a de_capture channel socket replaces V4L2. A failed
+        // connect is not fatal - the bus may come up after the module and
+        // read() reconnects. No V4L2 output device either: boxes reach
+        // de_camera through the overlay (de_camera_draw). The frame size
+        // is known only per frame, so the box scale is taken per frame.
+        std::cout << _INFO_CONSOLE_TEXT << "Connecting to frame bus channel: " << _LOG_CONSOLE_BOLD_TEXT
+                  << m_frame_bus_socket << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        if (!m_frame_bus_capture.open(m_frame_bus_socket, 0, 0)) {
+            std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus not reachable yet - capture loop will retry"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+    } else {
+    // --- OpenCV Camera Initialization (development only) ---
     if (!video_capture.open(m_source_video_device.c_str(), cv::CAP_V4L2)) {
         std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Error: Failed to open camera " << m_source_video_device << " with V4L2 backend" << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return 1;
@@ -248,8 +265,8 @@ int CHailoBackend::run()
     video_capture.set(cv::CAP_PROP_FPS, 30);
     video_capture.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
 
-    int original_frame_width = static_cast<int>(video_capture.get(cv::CAP_PROP_FRAME_WIDTH));
-    int original_frame_height = static_cast<int>(video_capture.get(cv::CAP_PROP_FRAME_HEIGHT));
+    original_frame_width = static_cast<int>(video_capture.get(cv::CAP_PROP_FRAME_WIDTH));
+    original_frame_height = static_cast<int>(video_capture.get(cv::CAP_PROP_FRAME_HEIGHT));
     double actual_fps = video_capture.get(cv::CAP_PROP_FPS);
     UNUSED(actual_fps);
     if (original_frame_width == 0 || original_frame_height == 0) {
@@ -267,7 +284,6 @@ int CHailoBackend::run()
     }
 
     // --- V4L2 Output Device Initialization ---
-    int video_fd = -1;
     video_fd = open(m_output_video_device.c_str(), O_WRONLY | O_NONBLOCK);
     if (video_fd < 0) {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to open virtual video device " << m_output_video_device << ": " << strerror(errno) << _NORMAL_CONSOLE_TEXT_ << std::endl;
@@ -294,16 +310,18 @@ int CHailoBackend::run()
 
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_<< "Successfully set format for " << m_output_video_device << ":" << _INFO_CONSOLE_BOLD_TEXT << fmt.fmt.pix.width << _LOG_CONSOLE_BOLD_TEXT << "x" << _INFO_CONSOLE_BOLD_TEXT << fmt.fmt.pix.height << _LOG_CONSOLE_BOLD_TEXT << " pixformat YUV420" << _NORMAL_CONSOLE_TEXT_ <<  std::endl;
 
+    yuv_output_frame.create(original_frame_height * 3 / 2, original_frame_width, CV_8UC1); // YUV420 size
+    output_yuv_frame_size = (static_cast<size_t>(original_frame_width) * original_frame_height * 3) / 2;
+    } // end V4L2 input/output setup
+
     // Pre-allocate Mats outside the loop to avoid reallocations.
     cv::Mat original_bgr_frame;
     cv::Mat nn_input_rgb_frame(nnHeight, nnWidth, CV_8UC3); // Directly allocate for RGB to avoid an intermediate BGR.
-    cv::Mat yuv_output_frame(original_frame_height * 3 / 2, original_frame_width, CV_8UC1); // YUV420 size
 
-    const size_t output_yuv_frame_size = (static_cast<size_t>(original_frame_width) * original_frame_height * 3) / 2;
-
-    // Pre-calculate the scale factors for converting normalized coordinates
-    const float scale_x = static_cast<float>(original_frame_width);
-    const float scale_y = static_cast<float>(original_frame_height);
+    // Scale factors for converting normalized coordinates; on the frame
+    // bus they follow each frame's size (set in the loop).
+    float scale_x = static_cast<float>(original_frame_width);
+    float scale_y = static_cast<float>(original_frame_height);
 
     std::vector<std::vector<uint8_t>> pre_allocated_output_buffers;
     pre_allocated_output_buffers.reserve(infer_model->get_output_names().size());
@@ -337,12 +355,23 @@ int CHailoBackend::run()
         auto start_time = std::chrono::high_resolution_clock::now();
 
         // Capture frame
-        if (!video_capture.read(original_bgr_frame) || original_bgr_frame.empty()) {
-            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to capture frame or end of stream." << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            continue;
+        uint64_t tm_capture = 0;
+        if (m_source_is_frame_bus) {
+            // read() waits on the ring's write_seq and reconnects (with
+            // its own backoff) when the manager closes the socket - false
+            // is one failed read, like an empty V4L2 read.
+            if (!m_frame_bus_capture.read(original_bgr_frame, tm_capture) || original_bgr_frame.empty()) {
+                continue;
+            }
+            scale_x = static_cast<float>(original_bgr_frame.cols);
+            scale_y = static_cast<float>(original_bgr_frame.rows);
+        } else {
+            if (!video_capture.read(original_bgr_frame) || original_bgr_frame.empty()) {
+                std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to capture frame or end of stream." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                continue;
+            }
+            tm_capture = get_time_usec_monotonic();
         }
-
-        const uint64_t tm_capture = get_time_usec_monotonic();
 
         // AI processing (when active)
         if (m_is_detection_active) {
@@ -467,7 +496,9 @@ int CHailoBackend::run()
             }
         } // End of AI processing block
 
-        // Convert to YUV420p and write to virtual device
+        // Convert to YUV420p and write to virtual device (V4L2 output,
+        // development only - the frame bus path has no output device)
+        if (video_fd >= 0) {
         cv::cvtColor(original_bgr_frame, yuv_output_frame, cv::COLOR_BGR2YUV_I420);
         if (yuv_output_frame.isContinuous() && yuv_output_frame.total() * yuv_output_frame.elemSize() == output_yuv_frame_size) {
             const ssize_t bytes_written = write(video_fd, yuv_output_frame.data, output_yuv_frame_size);
@@ -483,6 +514,7 @@ int CHailoBackend::run()
             std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Error: YUV output frame is not continuous or has unexpected size." << _NORMAL_CONSOLE_TEXT_ << std::endl;
             break;
         }
+        } // end V4L2 output write
 
         auto end_time = std::chrono::high_resolution_clock::now();
         auto elapsed_time = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
@@ -507,6 +539,8 @@ int CHailoBackend::run()
         fprintf(stderr, "Closed virtual video device %s\n", m_output_video_device.c_str());
         #endif
     }
+
+    m_frame_bus_capture.close();
 
     if (video_capture.isOpened()) {
         video_capture.release();
