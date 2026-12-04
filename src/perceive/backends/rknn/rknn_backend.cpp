@@ -49,6 +49,7 @@ bool CRknnBackend::initModel(const de::perceive::BackendConfig& config, de::perc
     m_frame_stride = config.frame_stride <= 0 ? 1 : config.frame_stride;
     m_overlay_frames_between_updates = config.overlay_frames_between_updates <= 0 ? 1 : config.overlay_frames_between_updates;
     m_de_camera_draw = config.de_camera_draw;
+    m_source_is_frame_bus = !config.frame_bus_socket.empty();
     m_exit_thread = false;
     m_is_detection_active = false;
     m_object_found = false;
@@ -122,18 +123,25 @@ bool CRknnBackend::initModel(const de::perceive::BackendConfig& config, de::perc
 
 bool CRknnBackend::init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink)
 {
-    // CA-0066: the rknn backend reads V4L2 only - source=framebus is a
-    // config error here, not a backend feature.
-    if (!config.frame_bus_socket.empty())
-    {
-        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "rknn backend does not support source=framebus"
-                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        return false;
-    }
-
     if (!initModel(config, sink))
     {
         return false;
+    }
+
+    if (m_source_is_frame_bus)
+    {
+        // CA-0086: a de_capture channel socket replaces V4L2 - the same
+        // contract the onnx backend gets: a failed connect is not fatal,
+        // the bus may come up after the module and read() reconnects. The
+        // annotated/passthrough writer stays closed on the bus path.
+        std::cout << _INFO_CONSOLE_TEXT << "Connecting to frame bus channel: " << _LOG_CONSOLE_BOLD_TEXT
+                  << config.frame_bus_socket << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        if (!m_frame_bus_capture.open(config.frame_bus_socket, 0, 0))
+        {
+            std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus not reachable yet - capture loop will retry"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+        return true;
     }
 
     m_video_capture.open(m_source_video_device, cv::CAP_V4L2);
@@ -210,6 +218,8 @@ bool CRknnBackend::uninit()
     m_rknn_outputs.clear();
     m_warned_unsupported_layout = false;
 
+    m_frame_bus_capture.close();
+
     if (m_video_capture.isOpened())
     {
         m_video_capture.release();
@@ -229,19 +239,11 @@ int CRknnBackend::run()
 
     while (!m_exit_thread)
     {
-        if (!m_video_capture.read(frame))
-        {
-            std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to read frame" << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            continue;
-        }
-
-        if (frame.empty())
+        uint64_t tm_capture = 0;
+        if (!captureFrame(frame, tm_capture))
         {
             continue;
         }
-
-        const uint64_t tm_capture = get_time_usec_monotonic();
 
         if (m_is_detection_active)
         {
@@ -263,6 +265,35 @@ int CRknnBackend::run()
     }
 
     return 0;
+}
+
+/**
+ * Frame input: a de_capture channel read when source=framebus, a V4L2
+ * read otherwise. read() waits on the ring's write_seq futex word and
+ * reconnects when the manager closes the socket - false is one failed
+ * read, the same shape an empty V4L2 read gives the loop.
+ */
+bool CRknnBackend::captureFrame(cv::Mat& frame, uint64_t& tm_capture)
+{
+    if (m_source_is_frame_bus)
+    {
+        return m_frame_bus_capture.read(frame, tm_capture);
+    }
+
+    if (!m_video_capture.read(frame))
+    {
+        std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "Failed to read frame" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        return false;
+    }
+
+    if (frame.empty())
+    {
+        return false;
+    }
+
+    tm_capture = get_time_usec_monotonic();
+    return true;
 }
 
 void CRknnBackend::detect()

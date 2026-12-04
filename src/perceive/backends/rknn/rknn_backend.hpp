@@ -2,8 +2,9 @@
 #define PERCEIVE_RKNN_BACKEND_H
 
 /**
- * @brief de_perceive backend "rknn": V4L2 capture -> RKNN runtime (Rockchip
- * NPU, .rknn model) -> observations. Ported from the standalone
+ * @brief de_perceive backend "rknn": de_capture frame-bus channel or V4L2
+ * capture -> RKNN runtime (Rockchip NPU, .rknn model) -> observations.
+ * Ported from the standalone
  * yolo_generic_rknn app (CA-0007): the output is obs-only — detections go to
  * the sink as ObservationFrame (6546 via the track stage) and overlays to
  * de_camera through the sink; the old onTrack/best-object sends are gone.
@@ -20,6 +21,9 @@
 #include <opencv2/opencv.hpp>
 
 #include "../../perceive_backend.hpp"
+// CA-0086: source=framebus reads a de_capture channel socket through
+// CFrameBusChannelCapture (the same client the onnx backend uses).
+#include "../../video.hpp"
 
 #include <rknn_api.h>
 
@@ -68,6 +72,7 @@ private:
     CRknnBackend() = default;
     ~CRknnBackend();
 
+    bool captureFrame(cv::Mat& frame, uint64_t& tm_capture);
     void processFrame(cv::Mat& frame, uint64_t tm_capture);
     void drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections);
     void publishObservations(const std::vector<Json_de>& detections, int frame_width, int frame_height, uint64_t tm_capture);
@@ -112,6 +117,10 @@ private:
 
     cv::VideoCapture m_video_capture;
     cv::VideoWriter m_video_writer;
+    // CA-0086: the de_capture channel source - live frames when
+    // m_source_is_frame_bus is set, m_video_capture otherwise.
+    de::tracker::CFrameBusChannelCapture m_frame_bus_capture;
+    bool m_source_is_frame_bus = false;
     cv::Mat m_rknn_resized_frame;
     cv::Mat m_rknn_rgb_frame;
 

@@ -33,8 +33,11 @@ de_capture is the only deployment method): `source: "framebus"`,
 `frame_bus_channel: "trk"` (follows the streamed camera),
 `frame_bus_socket_dir: "/tmp/de_capture"`, `cam_id: "cam0"` (matches the
 packaged de_camera camera). The V4L2 device keys stay commented, for
-development only. The rknn and hailo backends refuse the frame bus, so
-`de_yolo_ai_generic_rknn.config.module.json` still reads V4L2.
+development only. The rknn backend reads the same channel socket
+(CA-0086 — `de_yolo_ai_generic_rknn.config.module.json` selects the
+frame bus too); the hailo backend reads it too (CA-0087 — with
+`source: "framebus"` it opens the channel socket and no V4L2 device,
+input or output).
 `source: "framebus"` +
 `frame_bus_socket` (or `frame_bus_channel` + `frame_bus_socket_dir`)
 makes the video backends consume a **de_capture channel socket**

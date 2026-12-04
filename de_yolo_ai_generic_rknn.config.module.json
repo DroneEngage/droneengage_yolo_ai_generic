@@ -38,16 +38,42 @@
         "de_camera_draw": true //optional default: false
     },
 
-    // Specific Module Parameters
+    // Camera the frames come from; stamped on every observation message and
+    // used by the geo projector to pick the camera mount.
+    // optional, default: the frame_bus_channel name (framebus), else
+    // source_video_device_name, else source_video_device.
+    // CA-0081: it is also the CAMERA_OVERLAY_ACTION target "t" - it must
+    // equal the cam_id of a de_camera camera_list entry, or de_camera
+    // drops the boxes ("overlay target ... matched no camera stream").
+    // "cam0" matches the packaged de_camera camera (Main, cam_id cam0).
+    "cam_id": "cam0",
+
+    // Live input transport (CA-0066): "v4l2" (default) reads
+    // source_video_device/source_video_device_name as today.
+    // "framebus" reads a de_capture channel socket instead - the capture
+    // module owns the camera and hands over ring frames; no v4l2loopback
+    // input/output devices are needed in that mode.
+    // CA-0086: de_capture is the only deployment method - the packaged
+    // config reads the frame bus. "v4l2" stays for development only.
+    // optional, default: "v4l2"
+    "source": "framebus",
+
+    // framebus only: the channel socket path - either "frame_bus_socket"
+    // directly, or "frame_bus_channel" resolved to
+    // <frame_bus_socket_dir>/<channel>.sock (the name de_capture gives
+    // its channel sockets). cam_id defaults to the channel name.
+    // "trk" follows the camera the GCS streams (policy follow_stream in
+    // the packaged de_capture config).
+    //"frame_bus_socket": "/tmp/de_capture/trk.sock",
+    "frame_bus_channel": "trk",
+    "frame_bus_socket_dir": "/tmp/de_capture",   //optional default
+
+    // Development only (direct device input, source "v4l2"): the old
+    // v4l2loopback chain. Not used by any packaged setup.
     //"source_video_device"         : "/dev/video0",
     //"output_video_device"         : "/dev/video4",
-    "source_video_device_name"    : "DE-TRK",
-    "output_video_device_name"    : "DE-AI",
-
-    // Camera the frames come from; sent as the overlay target "t" so de_camera
-    // draws this module's boxes only on that camera.
-    // optional, default: source_video_device_name, else source_video_device
-    //"cam_id": "DE-TRK",
+    //"source_video_device_name"    : "DE-TRK",
+    //"output_video_device_name"    : "DE-AI",
 
     // AI-MODEL
     // "yolo26n.rknn" is rebuilt by tools/rknn_export/export_rknn.py with the
