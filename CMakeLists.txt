@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 14)
+set(BUGFIX_VERSION 15)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -116,6 +116,17 @@ option(PERCEIVE_BACKEND_HAILO "Build the hailo backend (auto-skipped when HailoR
 option(REQUIRE_HAILO_RT "Fail build when HailoRT (hailo backend) is missing" OFF)
 option(PERCEIVE_BACKEND_RKNN "Build the rknn backend (auto-skipped when the RKNN SDK is absent)" ON)
 option(DE_SIM_BUILD "Also build de_perceive_sim, the sim-mode perceive module" OFF)
+
+# CA-0107: an ARM release build must run on every supported board, and
+# Pi 4 (Cortex-A72) is the oldest - target it instead of the build host.
+# -march=native on the Pi 5 build host emits ARMv8.1 LSE atomics
+# (ldaddal) that SIGILL on Pi 4. Non-ARM release binaries only ever run
+# where they were built, so -march=native stays there.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm)")
+    set(DE_RELEASE_ARCH_FLAGS -mcpu=cortex-a72)
+else()
+    set(DE_RELEASE_ARCH_FLAGS -march=native -mtune=native)
+endif()
 
 # ──────────────────────────────────────────────────────────────
 # Android shared-library build (AN-0200)
@@ -423,7 +434,7 @@ target_compile_options(de_perceive
         -Wno-unused-parameter
         $<$<CONFIG:DEBUG>:-g3 -Og>
         $<$<CONFIG:RELEASE>:-O3>
-        $<$<AND:$<CONFIG:RELEASE>,$<NOT:$<BOOL:${DE_ANDROID}>>>:-march=native -mtune=native>
+        "$<$<AND:$<CONFIG:RELEASE>,$<NOT:$<BOOL:${DE_ANDROID}>>>:${DE_RELEASE_ARCH_FLAGS}>"
 )
 
 # Output directory = bin/ (Linux only - Gradle owns Android outputs)
@@ -506,7 +517,7 @@ target_compile_options(de_perceive_sim
         -Wno-unused-parameter
         $<$<CONFIG:DEBUG>:-g3 -Og>
         $<$<CONFIG:RELEASE>:-O3>
-        $<$<CONFIG:RELEASE>:-march=native -mtune=native>
+        "$<$<CONFIG:RELEASE>:${DE_RELEASE_ARCH_FLAGS}>"
 )
 
 set_target_properties(de_perceive_sim PROPERTIES
