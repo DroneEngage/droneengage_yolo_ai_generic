@@ -24,12 +24,6 @@ public:
 
     GetOptLong(int argc, char *const argv[], const char *optstring, const option * longopts);
 
-    int   opterr;
-    int   optind;
-    int   optopt;
-    int   longindex;
-    const char *optarg;
-
     enum error_return {
         BADCH='?',
         BADARG=':'
@@ -37,6 +31,13 @@ public:
 
 
     int getoption(void);
+
+public:
+    int   opterr;
+    int   optind;
+    int   optopt;
+    int   longindex;
+    const char *optarg;
 
 private:
     int argc;

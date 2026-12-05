@@ -126,6 +126,7 @@ class CFrameBusChannelCapture
         bool tryConnect ();
         static cv::Mat channelViewToBgr (const FrameBusChannelView& view);
 
+    private:
         CFrameBusChannelClient m_client;
         std::string m_socket_path;
         int m_desired_width = 0;

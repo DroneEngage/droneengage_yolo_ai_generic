@@ -38,6 +38,10 @@ public:
     CHailoBackend(CHailoBackend const&) = delete;
     void operator=(CHailoBackend const&) = delete;
 
+private:
+    CHailoBackend() = default;
+
+public:
     // de::perceive::IPerceiveBackend
     std::string name() const override { return "hailo"; }
     bool init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink) override;
@@ -50,10 +54,17 @@ public:
     double confidenceFloor() const override { return m_confidence_threshold; }
 
 private:
-    CHailoBackend() = default;
-
     void clearCameraOverlayShapes();
     void publishOverlay(Json_de& overlay_list, const int best_overlay_index, const uint64_t frame_counter);
+
+    // MP-0215: the class filter is written on the bus thread
+    // (perceive.configure / perceive.restore) while the inference loop reads
+    // it - take a mutex-guarded snapshot instead of sharing the set
+    std::set<size_t> allowedClassIndices() const
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        return m_allowed_class_indices;
+    }
 
 private:
     de::perceive::BackendConfig m_config;
@@ -76,15 +87,6 @@ private:
     de::tracker::CFrameBusChannelCapture m_frame_bus_capture;
     std::string m_hef_model_path;
     std::vector<std::string> m_class_names;
-
-    // MP-0215: the class filter is written on the bus thread
-    // (perceive.configure / perceive.restore) while the inference loop reads
-    // it - take a mutex-guarded snapshot instead of sharing the set
-    std::set<size_t> allowedClassIndices() const
-    {
-        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
-        return m_allowed_class_indices;
-    }
 
     std::set<size_t> m_allowed_class_indices;
     mutable std::mutex m_allowed_class_indices_mutex;

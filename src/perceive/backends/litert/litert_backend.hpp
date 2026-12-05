@@ -66,6 +66,11 @@ public:
 
     CLitertBackend(CLitertBackend const&) = delete;
     void operator=(CLitertBackend const&) = delete;
+
+private:
+    CLitertBackend() = default;
+
+public:
     ~CLitertBackend()
     {
         if (!m_exit_thread)
@@ -100,8 +105,6 @@ public:
     const std::string& activeAccelerator() const { return m_active_accelerator; }
 
 private:
-    CLitertBackend() = default;
-
     bool captureFrame(cv::Mat& frame, uint64_t& tm_capture);
 #ifdef DE_ANDROID
     cv::Mat busFrameToMat(const de::framebus::FrameView& view);
@@ -139,6 +142,7 @@ private:
             || m_allowed_class_indices.count(class_index) > 0;
     }
 
+private:
     bool m_exit_thread = true;
     bool m_is_detection_active = false;
     bool m_object_found = false;

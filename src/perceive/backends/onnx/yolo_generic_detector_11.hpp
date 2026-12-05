@@ -23,13 +23,6 @@ public:
 private:
     CYOLOGenericDetector() {}
 
-protected:
-    // Model-specific virtual method implementations
-    std::vector<Json_de> postprocessOutput(OrtValue** outputs, int output_count, 
-                                           int original_width, int original_height) override;
-    std::vector<int64_t> getOutputShape() const override { return {1, 84, 8400}; }
-    std::string getModelName() const override { return "YOLO11"; }
-
 public:
     ~CYOLOGenericDetector()
     {
@@ -38,6 +31,13 @@ public:
             uninit();
         }
     }
+
+protected:
+    // Model-specific virtual method implementations
+    std::vector<Json_de> postprocessOutput(OrtValue** outputs, int output_count,
+                                           int original_width, int original_height) override;
+    std::vector<int64_t> getOutputShape() const override { return {1, 84, 8400}; }
+    std::string getModelName() const override { return "YOLO11"; }
 
     // Use inherited public interface from base class
 

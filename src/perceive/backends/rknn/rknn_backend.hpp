@@ -46,6 +46,11 @@ public:
     CRknnBackend(CRknnBackend const&) = delete;
     void operator=(CRknnBackend const&) = delete;
 
+private:
+    CRknnBackend() = default;
+    ~CRknnBackend();
+
+public:
     // de::perceive::IPerceiveBackend
     std::string name() const override { return "rknn"; }
     bool init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink) override;
@@ -69,9 +74,6 @@ public:
     bool processImage(const cv::Mat& image);
 
 private:
-    CRknnBackend() = default;
-    ~CRknnBackend();
-
     bool captureFrame(cv::Mat& frame, uint64_t& tm_capture);
     void processFrame(cv::Mat& frame, uint64_t tm_capture);
     void drawDetections(cv::Mat& frame, const std::vector<Json_de>& detections);
@@ -89,6 +91,16 @@ private:
                                            int original_width,
                                            int original_height);
 
+    // MP-0215: the class filter is written on the bus thread
+    // (perceive.configure / perceive.restore) while postprocess reads it on
+    // the inference thread - every access goes through the mutex
+    bool classIndexAllowed(const size_t class_index) const
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        return m_allowed_class_indices.empty()
+            || m_allowed_class_indices.count(class_index) > 0;
+    }
+
 private:
     bool m_exit_thread = true;
     bool m_is_detection_active = false;
@@ -101,16 +113,6 @@ private:
     std::string m_output_video_device;
     std::string m_model_path;
     std::vector<std::string> m_class_names;
-
-    // MP-0215: the class filter is written on the bus thread
-    // (perceive.configure / perceive.restore) while postprocess reads it on
-    // the inference thread - every access goes through the mutex
-    bool classIndexAllowed(const size_t class_index) const
-    {
-        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
-        return m_allowed_class_indices.empty()
-            || m_allowed_class_indices.count(class_index) > 0;
-    }
 
     std::set<size_t> m_allowed_class_indices;
     mutable std::mutex m_allowed_class_indices_mutex;

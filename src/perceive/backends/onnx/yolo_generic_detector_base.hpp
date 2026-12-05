@@ -39,6 +39,11 @@ class CYOLOGenericDetectorBase : public de::perceive::IPerceiveBackend
 public:
     virtual ~CYOLOGenericDetectorBase() = default;
 
+protected:
+    // Protected constructor for derived classes
+    CYOLOGenericDetectorBase();
+
+public:
     // de::perceive::IPerceiveBackend
     std::string name() const override { return "onnx"; }
     bool init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink) override;
@@ -72,9 +77,6 @@ private:
 #endif
 
 protected:
-    // Protected constructor for derived classes
-    CYOLOGenericDetectorBase();
-
     // Pure virtual methods for model-specific behavior
     virtual std::vector<Json_de> postprocessOutput(OrtValue** outputs, int output_count, 
                                                    int original_width, int original_height) = 0;
@@ -97,6 +99,16 @@ protected:
     std::vector<int> nmsBoxes(const std::vector<cv::Rect>& boxes, const std::vector<float>& scores, float nms_threshold);
 #endif
 
+    // MP-0215: the class filter is written on the bus thread
+    // (perceive.configure / perceive.restore) while postprocess reads it on
+    // the inference thread - every access goes through the mutex
+    bool classIndexAllowed(const size_t class_index) const
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        return m_allowed_class_indices.empty()
+            || m_allowed_class_indices.count(class_index) > 0;
+    }
+
 protected:
     // Common member variables
     bool m_exit_thread = true;
@@ -110,16 +122,6 @@ protected:
     std::string m_output_video_device;
     std::string m_onnx_model_path;
     std::vector<std::string> m_class_names;
-
-    // MP-0215: the class filter is written on the bus thread
-    // (perceive.configure / perceive.restore) while postprocess reads it on
-    // the inference thread - every access goes through the mutex
-    bool classIndexAllowed(const size_t class_index) const
-    {
-        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
-        return m_allowed_class_indices.empty()
-            || m_allowed_class_indices.count(class_index) > 0;
-    }
 
     std::set<size_t> m_allowed_class_indices;
     mutable std::mutex m_allowed_class_indices_mutex;

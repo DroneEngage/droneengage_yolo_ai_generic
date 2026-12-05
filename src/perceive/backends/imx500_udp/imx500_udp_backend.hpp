@@ -40,6 +40,10 @@ public:
     CImx500UdpBackend(CImx500UdpBackend const&) = delete;
     void operator=(CImx500UdpBackend const&) = delete;
 
+private:
+    CImx500UdpBackend() = default;
+
+public:
     // de::perceive::IPerceiveBackend
     std::string name() const override { return "imx500_udp"; }
     bool init(const de::perceive::BackendConfig& config, de::perceive::IObservationSink* sink) override;
@@ -59,9 +63,17 @@ public:
     void processDetection(const ParsedDetection& detection);
 
 private:
-    CImx500UdpBackend() = default;
-
     void clearCameraOverlayShapes();
+
+    // MP-0215: the class filter is written on the bus thread
+    // (perceive.configure / perceive.restore) while processDetection reads it
+    // on the receiver thread - every access goes through the mutex
+    bool classIndexAllowed(const size_t class_index) const
+    {
+        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
+        return m_allowed_class_indices.empty()
+            || m_allowed_class_indices.count(class_index) > 0;
+    }
 
 private:
     de::perceive::BackendConfig m_config;
@@ -78,16 +90,6 @@ private:
     bool m_overlay_shapes_drawn = false;
     int m_overlay_frames_between_updates = 5;
     uint64_t m_overlay_send_counter = 0;
-
-    // MP-0215: the class filter is written on the bus thread
-    // (perceive.configure / perceive.restore) while processDetection reads it
-    // on the receiver thread - every access goes through the mutex
-    bool classIndexAllowed(const size_t class_index) const
-    {
-        std::lock_guard<std::mutex> lock(m_allowed_class_indices_mutex);
-        return m_allowed_class_indices.empty()
-            || m_allowed_class_indices.count(class_index) > 0;
-    }
 
     std::vector<std::string> m_class_names;
     std::set<size_t> m_allowed_class_indices;
