@@ -120,10 +120,12 @@ option(DE_SIM_BUILD "Also build de_perceive_sim, the sim-mode perceive module" O
 # CA-0107: an ARM release build must run on every supported board, and
 # Pi 4 (Cortex-A72) is the oldest - target it instead of the build host.
 # -march=native on the Pi 5 build host emits ARMv8.1 LSE atomics
-# (ldaddal) that SIGILL on Pi 4. Non-ARM release binaries only ever run
-# where they were built, so -march=native stays there.
+# (ldaddal) that SIGILL on Pi 4; -mno-outline-atomics also keeps gcc
+# from calling libgcc's LSE-dispatch helpers, so no LSE encoding ships
+# in the binary at all. Non-ARM release binaries only ever run where
+# they were built, so -march=native stays there.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm)")
-    set(DE_RELEASE_ARCH_FLAGS -mcpu=cortex-a72)
+    set(DE_RELEASE_ARCH_FLAGS -mcpu=cortex-a72 -mno-outline-atomics)
 else()
     set(DE_RELEASE_ARCH_FLAGS -march=native -mtune=native)
 endif()
