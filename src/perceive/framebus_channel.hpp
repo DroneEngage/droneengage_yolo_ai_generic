@@ -257,6 +257,15 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
     m_sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (m_sock < 0) return false;
 
+    // Bound the handshake: a manager that accepts but never answers
+    // must not hang the reader thread on the reply read or the fd
+    // message. Restored to blocking on success.
+    const struct timeval handshake_timeout { 5, 0 };
+    ::setsockopt(m_sock, SOL_SOCKET, SO_SNDTIMEO,
+                 &handshake_timeout, sizeof(handshake_timeout));
+    ::setsockopt(m_sock, SOL_SOCKET, SO_RCVTIMEO,
+                 &handshake_timeout, sizeof(handshake_timeout));
+
     struct sockaddr_un addr {};
     addr.sun_family = AF_UNIX;
     if (socket_path.size() >= sizeof(addr.sun_path))
@@ -367,6 +376,12 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
         m_route_changed = true;
     }
     m_previous_cam_id = m_cam_id;
+
+    // handshake done - back to infinite timeouts (steady state only
+    // peeks with MSG_DONTWAIT, but keep blocking semantics for it)
+    const struct timeval no_timeout { 0, 0 };
+    ::setsockopt(m_sock, SOL_SOCKET, SO_SNDTIMEO, &no_timeout, sizeof(no_timeout));
+    ::setsockopt(m_sock, SOL_SOCKET, SO_RCVTIMEO, &no_timeout, sizeof(no_timeout));
     return true;
 }
 
@@ -400,6 +415,7 @@ inline bool CFrameBusChannelClient::readFull (void* buffer, size_t len)
     while (done < len)
     {
         const ssize_t n = ::recv(m_sock, dst + done, len - done, 0);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         done += static_cast<size_t>(n);
     }
@@ -413,6 +429,7 @@ inline bool CFrameBusChannelClient::writeFull (const void* buffer, size_t len)
     while (done < len)
     {
         const ssize_t n = ::send(m_sock, src + done, len - done, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         done += static_cast<size_t>(n);
     }
@@ -533,7 +550,17 @@ inline bool CFrameBusChannelClient::waitNext (FrameBusChannelView& out, uint64_t
             char peek;
             const ssize_t n = ::recv(m_sock, &peek, 1,
                                      MSG_PEEK | MSG_DONTWAIT);
-            if (n == 0) m_producer_gone = true;
+            if (n == 0)
+            {
+                m_producer_gone = true;
+            }
+            else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK
+                     && errno != EINTR)
+            {
+                // a hard-killed manager can report ECONNRESET before
+                // the orderly EOF - it is the same death signal
+                m_producer_gone = true;
+            }
         }
         if (m_producer_gone) return false;
 
