@@ -33,6 +33,8 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
+#include <poll.h>
 #include <string>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -199,11 +201,13 @@ public:
     void resetCameraId () { m_previous_cam_id.clear(); }
 
 private:
-    bool readFull  (void* buffer, size_t len);
-    bool writeFull (const void* buffer, size_t len);
-    int  recvFd    ();
-    bool mapRing   (const channel_wire::FrameBusChannelReply& reply);
-    bool latest    (FrameBusChannelView& out);
+    bool connectSocket   (const struct sockaddr_un& addr, uint64_t deadline_us);
+    bool waitSocketEvent (short events, short* revents, uint64_t deadline_us);
+    bool readFull        (void* buffer, size_t len, uint64_t deadline_us);
+    bool writeFull       (const void* buffer, size_t len, uint64_t deadline_us);
+    int  recvFd          (uint64_t deadline_us);
+    bool mapRing         (const channel_wire::FrameBusChannelReply& reply);
+    bool latest          (FrameBusChannelView& out);
 
 private:
     std::string m_socket_path;
@@ -238,6 +242,9 @@ namespace channel_detail
  *  de::framebus::CFrameBusClient). */
 constexpr int kTornRetries = 4;
 
+/** one total budget for connect + request + reply + fd handoff. */
+constexpr uint64_t kHandshakeTimeoutUs = 5000000ull;
+
 } // namespace channel_detail
 
 
@@ -254,17 +261,13 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
     m_req_format  = req_format;
     m_req_fps     = req_fps;
 
-    m_sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    // Nonblocking until the handshake completes: a full listen backlog
+    // can block even connect(), and a manager that accepts but never
+    // answers must not hang the reader thread.
+    m_sock = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (m_sock < 0) return false;
-
-    // Bound the handshake: a manager that accepts but never answers
-    // must not hang the reader thread on the reply read or the fd
-    // message. Restored to blocking on success.
-    const struct timeval handshake_timeout { 5, 0 };
-    ::setsockopt(m_sock, SOL_SOCKET, SO_SNDTIMEO,
-                 &handshake_timeout, sizeof(handshake_timeout));
-    ::setsockopt(m_sock, SOL_SOCKET, SO_RCVTIMEO,
-                 &handshake_timeout, sizeof(handshake_timeout));
+    const uint64_t handshake_deadline_us = de::clock::wallNowUsec()
+                                         + channel_detail::kHandshakeTimeoutUs;
 
     struct sockaddr_un addr {};
     addr.sun_family = AF_UNIX;
@@ -275,7 +278,7 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
     }
     std::strncpy(addr.sun_path, socket_path.c_str(), sizeof(addr.sun_path) - 1);
 
-    if (::connect(m_sock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0)
+    if (!connectSocket(addr, handshake_deadline_us))
     {
         close();
         return false;
@@ -289,14 +292,14 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
     request.format  = req_format;
     request.fps     = req_fps;
     std::strncpy(request.who, who.c_str(), sizeof(request.who) - 1);
-    if (!writeFull(&request, sizeof(request)))
+    if (!writeFull(&request, sizeof(request), handshake_deadline_us))
     {
         close();
         return false;
     }
 
     channel_wire::FrameBusChannelReply reply {};
-    if (!readFull(&reply, sizeof(reply)))
+    if (!readFull(&reply, sizeof(reply), handshake_deadline_us))
     {
         close();
         return false;
@@ -325,7 +328,7 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
         return false;
     }
 
-    m_shm_fd = recvFd();
+    m_shm_fd = recvFd(handshake_deadline_us);
     if (m_shm_fd < 0)
     {
         close();
@@ -377,12 +380,67 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
     }
     m_previous_cam_id = m_cam_id;
 
-    // handshake done - back to infinite timeouts (steady state only
-    // peeks with MSG_DONTWAIT, but keep blocking semantics for it)
-    const struct timeval no_timeout { 0, 0 };
-    ::setsockopt(m_sock, SOL_SOCKET, SO_SNDTIMEO, &no_timeout, sizeof(no_timeout));
-    ::setsockopt(m_sock, SOL_SOCKET, SO_RCVTIMEO, &no_timeout, sizeof(no_timeout));
+    // handshake done - steady state only peeks with MSG_DONTWAIT, but
+    // keep the socket's blocking semantics for that path
+    const int flags = ::fcntl(m_sock, F_GETFL, 0);
+    if (flags >= 0) ::fcntl(m_sock, F_SETFL, flags & ~O_NONBLOCK);
     return true;
+}
+
+inline bool CFrameBusChannelClient::waitSocketEvent (short events, short* revents,
+                                                     uint64_t deadline_us)
+{
+    for (;;)
+    {
+        const uint64_t now = de::clock::wallNowUsec();
+        if (now >= deadline_us) return false;
+
+        const uint64_t remaining = deadline_us - now;
+        const int timeout_ms = static_cast<int>((remaining + 999ull) / 1000ull);
+        struct pollfd pfd { m_sock, events, 0 };
+        int rc = -1;
+        do
+        {
+            rc = ::poll(&pfd, 1, timeout_ms);
+        }
+        while (rc < 0 && errno == EINTR && de::clock::wallNowUsec() < deadline_us);
+
+        if (rc <= 0 || (pfd.revents & POLLNVAL) != 0) return false;
+        if (revents != nullptr) *revents = pfd.revents;
+        return true;
+    }
+}
+
+inline bool CFrameBusChannelClient::connectSocket (const struct sockaddr_un& addr,
+                                                   uint64_t deadline_us)
+{
+    const int rc = ::connect(m_sock, reinterpret_cast<const struct sockaddr*>(&addr),
+                             sizeof(addr));
+    if (rc == 0) return true;
+    // EAGAIN on a Unix stream connect means the backlog is full and no
+    // connection is in progress - fail fast; the caller's reconnect
+    // backoff retries it. Only EINPROGRESS completes through poll().
+    if (errno != EINPROGRESS) return false;
+
+    for (;;)
+    {
+        short revents = 0;
+        if (!waitSocketEvent(POLLOUT, &revents, deadline_us)) return false;
+
+        int connect_error = 0;
+        socklen_t error_len = sizeof(connect_error);
+        if (::getsockopt(m_sock, SOL_SOCKET, SO_ERROR,
+                         &connect_error, &error_len) < 0)
+        {
+            return false;
+        }
+        if (connect_error == 0) return true;
+        if (connect_error != EINPROGRESS && connect_error != EAGAIN
+            && connect_error != EALREADY)
+        {
+            return false;
+        }
+    }
 }
 
 inline void CFrameBusChannelClient::close ()
@@ -408,36 +466,59 @@ inline bool CFrameBusChannelClient::reconnect ()
     return connect(path, m_req_width, m_req_height, m_req_format, m_req_fps, m_who);
 }
 
-inline bool CFrameBusChannelClient::readFull (void* buffer, size_t len)
+inline bool CFrameBusChannelClient::readFull (void* buffer, size_t len,
+                                              uint64_t deadline_us)
 {
     uint8_t* dst = static_cast<uint8_t*>(buffer);
     size_t done = 0;
     while (done < len)
     {
+        short revents = 0;
+        if (!waitSocketEvent(POLLIN, &revents, deadline_us)) return false;
+        if ((revents & (POLLERR | POLLHUP)) != 0 && (revents & POLLIN) == 0)
+        {
+            return false;
+        }
+
         const ssize_t n = ::recv(m_sock, dst + done, len - done, 0);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return false;
         done += static_cast<size_t>(n);
     }
     return true;
 }
 
-inline bool CFrameBusChannelClient::writeFull (const void* buffer, size_t len)
+inline bool CFrameBusChannelClient::writeFull (const void* buffer, size_t len,
+                                               uint64_t deadline_us)
 {
     const uint8_t* src = static_cast<const uint8_t*>(buffer);
     size_t done = 0;
     while (done < len)
     {
+        short revents = 0;
+        if (!waitSocketEvent(POLLOUT, &revents, deadline_us)) return false;
+        if ((revents & (POLLERR | POLLHUP)) != 0 && (revents & POLLOUT) == 0)
+        {
+            return false;
+        }
+
         const ssize_t n = ::send(m_sock, src + done, len - done, MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return false;
         done += static_cast<size_t>(n);
     }
     return true;
 }
 
-inline int CFrameBusChannelClient::recvFd ()
+inline int CFrameBusChannelClient::recvFd (uint64_t deadline_us)
 {
+    short revents = 0;
+    if (!waitSocketEvent(POLLIN, &revents, deadline_us)) return -1;
+    if ((revents & (POLLERR | POLLHUP)) != 0 && (revents & POLLIN) == 0)
+    {
+        return -1;
+    }
+
     // one payload byte accompanies the SCM_RIGHTS control message
     char data = 0;
     struct iovec iov { &data, 1 };
