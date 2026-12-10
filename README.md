@@ -1,3 +1,5 @@
+Status: DEMO — not supported for operations until DE-Pilot is finished.
+
 [![Ardupilot Cloud EcoSystem](https://cloud.ardupilot.org/_static/ardupilot_logo.png "Ardupilot Cloud EcoSystem")](https://cloud.ardupilot.org "Ardupilot Cloud EcoSystem") **Drone Engage** is part of Ardupilot Cloud Eco System
 
 ------------
