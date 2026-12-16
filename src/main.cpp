@@ -9,16 +9,13 @@
 #include "version.hpp"
 #include "defines.hpp"
 
-std::string configName = "de_perceive.config.module.json";
-std::string localConfigName = "de_perceive.config.local";
-
 #include "./de_common/de_databus/messages.hpp"
 #include "./de_common/de_databus/configFile.hpp"
 #include "./de_common/de_databus/localConfigFile.hpp"
 #include "./de_common/de_databus/udpClient.hpp"
 #include "./de_common/de_databus/de_module.hpp"
 #include "./de_common/helpers/shutdown_signal.hpp"
-#include "./de_common/helpers/de_sim_gate.hpp"
+#include "./de_common/de_platform/de_sim_gate.hpp"
 // NB: de_sim_gate.hpp defines DE_SIM_BUILD=0 when unset, so use #if
 // DE_SIM_BUILD for sim-only code, not #ifdef.
 #if DE_SIM_BUILD
@@ -43,8 +40,6 @@ std::time_t instance_time_stamp;
 de::comm::CModule& cModule = de::comm::CModule::getInstance();
 
 std::time_t time_stamp;
-
-bool exit_me = false;
 
 std::string PartyID;
 std::string GroupID;
@@ -337,6 +332,7 @@ extern "C" __attribute__((visibility("default"))) void de_module_request_stop(vo
 
 extern "C" __attribute__((visibility("default"))) int de_module_main(int argc, char *argv[])
 {
+    resetModuleRunState();
     return moduleMain(argc, argv);
 }
 #else

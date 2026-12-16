@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 2)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 0)
+set(BUGFIX_VERSION 1)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -672,6 +672,17 @@ if(PERCEIVE_BACKEND_RKNN)
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
     )
 endif() # PERCEIVE_BACKEND_RKNN
+
+    # GL-0477: repeated Android START state reset (pure - no backend, no device)
+    add_executable(test_module_run_state
+        test/test_module_run_state.cpp
+    )
+    target_include_directories(test_module_run_state PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    set_target_properties(test_module_run_state PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
+    )
 
     # hailo NMS-output -> obs builder test (pure header path, no HailoRT needed)
     add_executable(test_perceive_hailo_obs
