@@ -91,9 +91,22 @@ bool test_configure_params()
         filled).empty());
     ASSERT_TRUE(filled.contains("classes") && filled["classes"].is_array());
 
-    // classes is required
-    ASSERT_TRUE(!de::comm::capCheckParams(schema, Json_de{{"min_conf", 0.6}},
+    // classes is optional so a thermal-only configure passes schema
+    // validation; the action handler still refuses a configure with no
+    // effective field
+    ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"thermal_enabled", false}},
         filled).empty());
+    ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"thermal_pause_from", 7}},
+        filled).empty());
+
+    // thermal_pause_from deliberately carries no schema min/max: an
+    // out-of-range integer passes validation and the module clamps it
+    ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"thermal_pause_from", 0}},
+        filled).empty());
+    ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"thermal_pause_from", 99}},
+        filled).empty());
+    ASSERT_TRUE(!de::comm::capCheckParams(schema,
+        Json_de{{"thermal_pause_from", "never"}}, filled).empty());
 
     // empty classes is legal ("perceive nothing")
     ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"classes", Json_de::array()}},
@@ -218,6 +231,7 @@ bool test_state_payload()
     ASSERT_TRUE(state["active_classes"][0] == "person");
     ASSERT_TRUE(state.value("min_conf", 0.0) == 0.6);
     ASSERT_TRUE(state["classes"].size() == 3);   // vocabulary, not the filter
+    ASSERT_TRUE(state.value("thermal_pause_from", -1) == 4);
 
     std::cout << "passed" << std::endl;
     return true;

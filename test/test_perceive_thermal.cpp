@@ -34,6 +34,8 @@ using de::perceive::THERMAL_LEVEL_CRITICAL;
 using de::perceive::THERMAL_LEVEL_EMERGENCY;
 using de::perceive::THERMAL_LEVEL_SHUTDOWN;
 using de::perceive::THERMAL_LEVEL_UNKNOWN;
+using de::perceive::THERMAL_STEP_CRITICAL;
+using de::perceive::THERMAL_STEP_PAUSED;
 
 static const std::vector<std::string> CLASSES = {"person", "car", "dog"};
 
@@ -41,7 +43,8 @@ bool test_step_mapping()
 {
     std::cout << "Testing: thermal status -> step/stride mapping..." << std::endl;
 
-    // base stride 5: MODERATE x2, SEVERE x3, CRITICAL and above pauses
+    // base stride 5 with the default pause_from 4: MODERATE x2,
+    // SEVERE x3, CRITICAL and above pauses
     CThermalGovernor governor({5, 3});
     CThermalGovernor::Decision d;
 
@@ -58,13 +61,76 @@ bool test_step_mapping()
     ASSERT_TRUE(d.step == 2 && d.stride == 15 && !d.pause && d.edge);
 
     d = governor.update(THERMAL_LEVEL_CRITICAL);
-    ASSERT_TRUE(d.step == 3 && d.pause && d.edge);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && d.edge);
 
     // deeper levels stay on the paused step with no new edge
     d = governor.update(THERMAL_LEVEL_EMERGENCY);
-    ASSERT_TRUE(d.step == 3 && d.pause && !d.edge);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && !d.edge);
     d = governor.update(THERMAL_LEVEL_SHUTDOWN);
-    ASSERT_TRUE(d.step == 3 && d.pause && !d.edge);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && !d.edge);
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_pause_thresholds()
+{
+    std::cout << "Testing: pause_from selects throttle vs pause..." << std::endl;
+
+    // pause_from 5: CRITICAL throttles at base x4 and detection continues;
+    // EMERGENCY is the first pausing status
+    CThermalGovernor governor5({5, 3, 5});
+    CThermalGovernor::Decision d = governor5.update(THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(d.step == THERMAL_STEP_CRITICAL);
+    ASSERT_TRUE(d.stride == 20 && !d.pause && d.edge);
+    d = governor5.update(THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(d.step == THERMAL_STEP_CRITICAL && d.stride == 20 && !d.edge);
+    d = governor5.update(THERMAL_LEVEL_EMERGENCY);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && d.edge);
+
+    // pause_from 7 never pauses: every critical-or-hotter status in the
+    // 0..6 scale uses the same x4 throttle step
+    CThermalGovernor governor7({5, 3, 7});
+    d = governor7.update(THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(d.step == THERMAL_STEP_CRITICAL && d.stride == 20 && !d.pause && d.edge);
+    d = governor7.update(THERMAL_LEVEL_EMERGENCY);
+    ASSERT_TRUE(d.step == THERMAL_STEP_CRITICAL && d.stride == 20 && !d.pause && !d.edge);
+    d = governor7.update(THERMAL_LEVEL_SHUTDOWN);
+    ASSERT_TRUE(d.step == THERMAL_STEP_CRITICAL && d.stride == 20 && !d.pause && !d.edge);
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+bool test_pause_from_runtime_and_clamp()
+{
+    std::cout << "Testing: runtime pause_from update + clamping..." << std::endl;
+
+    // a runtime update feeds the next governor sample: lowering 5 -> 4
+    // makes the same CRITICAL status pause
+    CThermalGovernor governor({5, 3, 5});
+    CThermalGovernor::Decision d = governor.update(THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(d.step == THERMAL_STEP_CRITICAL && !d.pause);
+    governor.setPauseFrom(THERMAL_LEVEL_CRITICAL);
+    d = governor.update(THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && d.edge);
+
+    // raising the threshold releases the same hot status at once: a
+    // policy change does not wait for the recovery hysteresis
+    governor.setPauseFrom(THERMAL_LEVEL_EMERGENCY);
+    d = governor.update(THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(d.step == THERMAL_STEP_CRITICAL && d.stride == 20 && !d.pause && d.edge);
+
+    // values outside 4..7 clamp into range instead of failing
+    ASSERT_TRUE(de::perceive::clampThermalPauseFrom(0) == THERMAL_LEVEL_CRITICAL);
+    ASSERT_TRUE(de::perceive::clampThermalPauseFrom(99) == 7);
+    governor.setPauseFrom(99);
+    ASSERT_TRUE(governor.pauseFrom() == 7);
+    governor.setPauseFrom(0);
+    ASSERT_TRUE(governor.pauseFrom() == THERMAL_LEVEL_CRITICAL);
+
+    CThermalGovernor clamped({5, 3, 99});
+    ASSERT_TRUE(clamped.pauseFrom() == 7);
 
     std::cout << "passed" << std::endl;
     return true;
@@ -99,11 +165,11 @@ bool test_hysteresis()
     ASSERT_TRUE(d.step == 0 && d.stride == 5 && !d.pause && d.edge);
 
     // recovery from the paused step obeys the same cooldown
-    governor.update(THERMAL_LEVEL_CRITICAL);   // step 3
+    governor.update(THERMAL_LEVEL_CRITICAL);   // step 4
     d = governor.update(THERMAL_LEVEL_MODERATE);
-    ASSERT_TRUE(d.step == 3 && d.pause && !d.edge);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && !d.edge);
     d = governor.update(THERMAL_LEVEL_MODERATE);
-    ASSERT_TRUE(d.step == 3 && d.pause && !d.edge);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && !d.edge);
     d = governor.update(THERMAL_LEVEL_MODERATE);
     ASSERT_TRUE(d.step == 1 && !d.pause && d.stride == 10 && d.edge);
 
@@ -178,8 +244,8 @@ bool test_governor_reset()
     // the runtime thermal_enabled toggle calls reset() on re-enable: a
     // paused/throttled governor must not jump back to its old step
     CThermalGovernor governor({5, 3});
-    governor.update(THERMAL_LEVEL_CRITICAL);    // step 3, paused
-    ASSERT_TRUE(governor.step() == 3);
+    governor.update(THERMAL_LEVEL_CRITICAL);    // step 4, paused
+    ASSERT_TRUE(governor.step() == THERMAL_STEP_PAUSED);
 
     governor.reset();
     ASSERT_TRUE(governor.step() == 0);
@@ -187,7 +253,7 @@ bool test_governor_reset()
 
     // after reset a still-hot unit re-escalates on the next sample
     const CThermalGovernor::Decision d = governor.update(THERMAL_LEVEL_CRITICAL);
-    ASSERT_TRUE(d.step == 3 && d.pause && d.edge);
+    ASSERT_TRUE(d.step == THERMAL_STEP_PAUSED && d.pause && d.edge);
 
     // and a mid-cooldown reset keeps no leftover cool count
     governor.update(THERMAL_LEVEL_SEVERE);      // step 2
@@ -261,22 +327,33 @@ bool test_advert_degraded_event()
     ASSERT_TRUE(configure_params.contains("thermal_enabled"));
     ASSERT_TRUE(configure_params["thermal_enabled"].value("optional", false) == true);
     ASSERT_TRUE(configure_params["thermal_enabled"].value("type", "") == "bool");
+    ASSERT_TRUE(configure_params.contains("thermal_pause_from"));
+    ASSERT_TRUE(configure_params["thermal_pause_from"].value("optional", false) == true);
+    ASSERT_TRUE(configure_params["thermal_pause_from"].value("type", "") == "int");
     ASSERT_TRUE(advert["state"].contains("thermal_enabled"));
     ASSERT_TRUE(advert["state"].contains("thermal_paused"));
+    ASSERT_TRUE(advert["state"].contains("thermal_pause_from"));
+    ASSERT_TRUE(advert["state"]["thermal_pause_from"].value("default", -1) == 4);
 
-    // a combined classes + thermal configure validates against the advert
+    // a combined classes + thermal configure validates against the advert,
+    // and a thermal-only configure needs no classes array
     Json_de filled_cfg;
     ASSERT_TRUE(de::comm::capCheckParams(configure_params,
         Json_de{{"classes", {"person"}}, {"thermal_enabled", false}},
         filled_cfg).empty());
+    ASSERT_TRUE(de::comm::capCheckParams(configure_params,
+        Json_de{{"thermal_pause_from", 7}},
+        filled_cfg).empty());
 
     // and the published state carries them
     const Json_de state = de::perceive::perceiveStatePayload(
-        "back", "litert", CLASSES, 10.0, 62.0, true, {}, 0.25, 10, 3);
+        "back", "litert", CLASSES, 10.0, 62.0, true, {}, 0.25, 10, 3,
+        true, false, 7);
     ASSERT_TRUE(state.value("frame_stride", -1) == 10);
     ASSERT_TRUE(state.value("thermal_status", -1) == 3);
     ASSERT_TRUE(state.contains("thermal_enabled") && state["thermal_enabled"].is_boolean());
     ASSERT_TRUE(state.contains("thermal_paused") && state["thermal_paused"].is_boolean());
+    ASSERT_TRUE(state.value("thermal_pause_from", -1) == 7);
 
     std::cout << "passed" << std::endl;
     return true;
@@ -287,6 +364,8 @@ int main()
     bool ok = true;
 
     ok &= test_step_mapping();
+    ok &= test_pause_thresholds();
+    ok &= test_pause_from_runtime_and_clamp();
     ok &= test_hysteresis();
     ok &= test_unknown_holds_step();
     ok &= test_governor_reset();

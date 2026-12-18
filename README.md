@@ -95,6 +95,13 @@ Key configuration fields include:
 - tracking pacing under `advanced_tracking`
 - startup behavior (`auto_enable_detection`, and `auto_enable_classes`: the class
   labels detection starts on; empty = every class)
+- thermal governor under `thermal`: on Android it reads the device thermal
+  status and raises `frame_stride` as heat increases. `pause_from` is the
+  first status that pauses detection (`4` critical by default, `5` emergency,
+  `6` shutdown, or `7` = never pause). Critical-or-hotter statuses below that
+  threshold keep detection running at `frame_stride` x4. The runtime
+  `perceive.configure` field `thermal_pause_from` changes the same threshold;
+  values outside `4..7` are clamped.
 
 JSON config files in this project intentionally use C-style comments.
 

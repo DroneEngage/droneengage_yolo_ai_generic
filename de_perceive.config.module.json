@@ -80,6 +80,11 @@
     //    "poll_ms": 5000,        //optional default: 5000
     //    "cooldown_samples": 3,  //optional default: 3 - consecutive cooler
     //                            //reads before stepping down (hysteresis)
+    //    "pause_from": 4,        //optional default: 4 - first thermal status
+    //                            //that pauses detection: 4..6, or 7 = never
+    //                            //pause. Critical-or-hotter statuses below it
+    //                            //use frame_stride x4; out-of-range values
+    //                            //clamp into 4..7
     //    "sim": [2,3,4,3,0]      //optional: injected status sequence, one
     //                            //per poll, last held - bench verification
     //                            //without real heat; "sim_level" injects

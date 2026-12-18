@@ -100,6 +100,12 @@ private:
     void setThermalEnabled(const bool enabled);
     void setThermalEnabledLocked(const bool enabled);
 
+    // GL-0495: the runtime thermal pause threshold (perceive.configure's
+    // thermal_pause_from param). setThermalPauseFromLocked expects the
+    // caller to hold m_perceive_config_mutex.
+    void setThermalPauseFrom(const int pause_from);
+    void setThermalPauseFromLocked(const int pause_from);
+
 private:
     // bounded nonce dedupe ring for inbound Sync_EventFire commands
     // (64 entries - same bound as the invoke result cache)
@@ -170,6 +176,8 @@ private:
     de::perceive::CThermalGovernor m_thermal_governor;
     std::atomic<bool> m_thermal_enabled{false};
     bool m_config_thermal_enabled = false;         // the config-file default restore returns to
+    int m_config_thermal_pause_from = de::perceive::THERMAL_LEVEL_CRITICAL;
+    int m_thermal_pause_from = de::perceive::THERMAL_LEVEL_CRITICAL;
     std::atomic<bool> m_thermal_reset_pending{false};
     std::atomic<bool> m_thermal_kick{false};
     int m_thermal_poll_ms = 5000;

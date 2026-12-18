@@ -468,6 +468,7 @@ bool CPerceive_Main::init()
 #ifdef DE_ANDROID
     m_thermal_enabled = true;
 #endif
+    int thermal_pause_from = de::perceive::THERMAL_LEVEL_CRITICAL;
     if (jsonConfig.contains("thermal") && jsonConfig["thermal"].is_object())
     {
         const Json_de& thermal = jsonConfig["thermal"];
@@ -479,6 +480,11 @@ bool CPerceive_Main::init()
         if (thermal.contains("poll_ms") && thermal["poll_ms"].is_number())
         {
             m_thermal_poll_ms = thermal["poll_ms"].get<int>();
+        }
+        if (thermal.contains("pause_from") && thermal["pause_from"].is_number())
+        {
+            thermal_pause_from = de::perceive::clampThermalPauseFrom(
+                thermal["pause_from"].get<int>());
         }
         if (thermal.contains("sim") && thermal["sim"].is_array())
         {
@@ -502,18 +508,22 @@ bool CPerceive_Main::init()
     // DE-0278: the config-file value is the unit default that
     // perceive.restore returns to
     m_config_thermal_enabled = m_thermal_enabled.load();
+    m_config_thermal_pause_from = thermal_pause_from;
+    m_thermal_pause_from = thermal_pause_from;
     m_thermal_governor.configure(
         {m_base_frame_stride,
          (jsonConfig.contains("thermal") && jsonConfig["thermal"].is_object()
           && jsonConfig["thermal"].contains("cooldown_samples")
           && jsonConfig["thermal"]["cooldown_samples"].is_number_integer())
              ? jsonConfig["thermal"]["cooldown_samples"].get<int>()
-             : 3});
+             : 3,
+         thermal_pause_from});
 
     std::cout << _LOG_CONSOLE_BOLD_TEXT << "thermal governor: "
               << _INFO_CONSOLE_BOLD_TEXT << (m_thermal_enabled ? "enabled" : "disabled")
               << _LOG_CONSOLE_BOLD_TEXT << " poll_ms=" << _INFO_CONSOLE_BOLD_TEXT << m_thermal_poll_ms
               << _LOG_CONSOLE_BOLD_TEXT << " base frame_stride=" << _INFO_CONSOLE_BOLD_TEXT << m_base_frame_stride
+              << _LOG_CONSOLE_BOLD_TEXT << " pause_from=" << _INFO_CONSOLE_BOLD_TEXT << m_thermal_pause_from
               << (m_thermal_sim_levels.empty() ? "" : " (sim levels)")
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
@@ -822,7 +832,8 @@ void CPerceive_Main::restorePerceiveDefault()
 
         // GL-0494: back to the auto_enable_classes default
         setDetectingLocked(m_default_detecting, m_default_class_indices);
-        // DE-0278: the thermal governor returns to its config-file state
+        // DE-0278/GL-0495: the thermal governor returns to its config-file state
+        setThermalPauseFromLocked(m_config_thermal_pause_from);
         setThermalEnabledLocked(m_config_thermal_enabled);
         m_active_classes = m_default_detecting ? m_default_classes
                                                : std::vector<std::string>();
@@ -845,7 +856,9 @@ Json_de CPerceive_Main::perceiveLiveRecord() const
          {"detecting", m_detecting},
          {"classes", m_active_classes},
          {"min_conf", m_active_min_conf},
+         {"frame_stride", m_applied_frame_stride},
          {"thermal_enabled", m_thermal_enabled.load()},
+         {"thermal_pause_from", m_thermal_pause_from},
          {"thermal_paused", m_thermal_paused},
          {"thermal_status", m_thermal_status.load()}});
 }
@@ -873,14 +886,16 @@ Json_de CPerceive_Main::onCapabilityInvoke(const std::string& id, const std::str
 
     if (act == "configure")
     {
-        // DE-0278: thermal_enabled toggles the governor; a thermal-only
+        // DE-0278/GL-0495: thermal fields tune the governor; a thermal-only
         // configure leaves the class/stride record alone
         const bool has_classes = params.contains("classes") && params["classes"].is_array();
         const bool has_thermal_enabled = params.contains("thermal_enabled")
             && params["thermal_enabled"].is_boolean();
-        if (!has_classes && !has_thermal_enabled)
+        const bool has_thermal_pause_from = params.contains("thermal_pause_from")
+            && params["thermal_pause_from"].is_number();
+        if (!has_classes && !has_thermal_enabled && !has_thermal_pause_from)
         {
-            err = "perceive.configure needs a classes array and/or thermal_enabled";
+            err = "perceive.configure needs a classes array and/or a thermal field";
             return Json_de::object();
         }
 
@@ -896,6 +911,10 @@ Json_de CPerceive_Main::onCapabilityInvoke(const std::string& id, const std::str
         if (has_thermal_enabled)
         {
             setThermalEnabled(params["thermal_enabled"].get<bool>());
+        }
+        if (has_thermal_pause_from)
+        {
+            setThermalPauseFrom(params["thermal_pause_from"].get<int>());
         }
         return perceiveLiveRecord();
     }
@@ -959,20 +978,26 @@ void CPerceive_Main::onEventCommand(const Json_de& cmd)
     const bool has_classes = payload.contains("classes") && payload["classes"].is_array();
     const bool has_thermal_enabled = payload.contains("thermal_enabled")
         && payload["thermal_enabled"].is_boolean();
+    const bool has_thermal_pause_from = payload.contains("thermal_pause_from")
+        && payload["thermal_pause_from"].is_number();
 
-    if (!has_classes && !has_thermal_enabled)
+    if (!has_classes && !has_thermal_enabled && !has_thermal_pause_from)
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "perceive.configure event ignored: "
-                  << "payload has no classes array or thermal_enabled"
+                  << "payload has no classes array or thermal field"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return;
     }
 
-    // DE-0278: the governor toggle applies on its own - a thermal-only
+    // DE-0278/GL-0495: the governor fields apply on their own - a thermal-only
     // configure leaves the class/stride record alone
     if (has_thermal_enabled)
     {
         setThermalEnabled(payload["thermal_enabled"].get<bool>());
+    }
+    if (has_thermal_pause_from)
+    {
+        setThermalPauseFrom(payload["thermal_pause_from"].get<int>());
     }
     if (!has_classes) return;
 
@@ -1007,7 +1032,8 @@ void CPerceive_Main::setupCapabilities()
         m_default_detecting,
         m_default_min_conf,
         m_base_frame_stride,
-        m_thermal_enabled.load());
+        m_thermal_enabled.load(),
+        m_thermal_pause_from);
 
     if (!m_facade.setCapabilities({advert.dump()}))
     {
@@ -1034,6 +1060,7 @@ void CPerceive_Main::publishPerceiveState()
     double active_min_conf;
     bool detecting;
     int applied_frame_stride;
+    int thermal_pause_from;
     bool thermal_paused;
     {
         std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
@@ -1041,6 +1068,7 @@ void CPerceive_Main::publishPerceiveState()
         active_min_conf = m_active_min_conf;
         detecting = m_detecting;
         applied_frame_stride = m_applied_frame_stride;
+        thermal_pause_from = m_thermal_pause_from;
         thermal_paused = m_thermal_paused;
     }
 
@@ -1058,7 +1086,8 @@ void CPerceive_Main::publishPerceiveState()
             applied_frame_stride,
             m_thermal_status.load(),
             m_thermal_enabled.load(),
-            thermal_paused),
+            thermal_paused,
+            thermal_pause_from),
         true);
 }
 
@@ -1209,6 +1238,32 @@ void CPerceive_Main::setThermalEnabledLocked(const bool enabled)
         // sample now, not at the next poll boundary
         m_thermal_kick = true;
     }
+}
+
+void CPerceive_Main::setThermalPauseFromLocked(const int pause_from)
+{
+    m_thermal_pause_from = de::perceive::clampThermalPauseFrom(pause_from);
+    m_thermal_governor.setPauseFrom(m_thermal_pause_from);
+
+    // sample now, not at the next poll boundary; the next update uses
+    // the new threshold
+    m_thermal_kick = true;
+}
+
+void CPerceive_Main::setThermalPauseFrom(const int pause_from)
+{
+    const int applied_pause_from = de::perceive::clampThermalPauseFrom(pause_from);
+    {
+        std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
+        setThermalPauseFromLocked(applied_pause_from);
+    }
+
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "thermal pause_from="
+              << _INFO_CONSOLE_BOLD_TEXT << applied_pause_from
+              << _LOG_CONSOLE_BOLD_TEXT << " by perceive.configure"
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    publishPerceiveState();
 }
 
 void CPerceive_Main::setThermalEnabled(const bool enabled)
