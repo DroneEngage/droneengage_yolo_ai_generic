@@ -147,6 +147,47 @@ bool test_labels_to_indices()
     return true;
 }
 
+bool test_default_classes()
+{
+    std::cout << "Testing: auto_enable_classes default list (GL-0494)..." << std::endl;
+
+    Json_de indices;
+    std::vector<std::string> accepted;
+    std::vector<std::string> skipped;
+
+    // known labels map to indices, in order
+    de::perceive::perceiveDefaultClasses(Json_de{"dog", "person"}, CLASSES,
+        indices, accepted, skipped);
+    ASSERT_TRUE(indices.size() == 2);
+    ASSERT_TRUE(indices[0].get<size_t>() == 2);
+    ASSERT_TRUE(indices[1].get<size_t>() == 0);
+    ASSERT_TRUE(accepted.size() == 2 && accepted[0] == "dog" && accepted[1] == "person");
+    ASSERT_TRUE(skipped.empty());
+
+    // an unknown label and a non-string are skipped, the rest is kept
+    de::perceive::perceiveDefaultClasses(Json_de{"person", "bicycle", 3, "car"}, CLASSES,
+        indices, accepted, skipped);
+    ASSERT_TRUE(indices.size() == 2);
+    ASSERT_TRUE(accepted.size() == 2 && accepted[0] == "person" && accepted[1] == "car");
+    ASSERT_TRUE(skipped.size() == 2 && skipped[0] == "bicycle" && skipped[1] == "3");
+
+    // a label given twice is kept once
+    de::perceive::perceiveDefaultClasses(Json_de{"car", "car"}, CLASSES,
+        indices, accepted, skipped);
+    ASSERT_TRUE(indices.size() == 1 && accepted.size() == 1);
+
+    // empty, all unknown, or not an array = every class
+    de::perceive::perceiveDefaultClasses(Json_de::array(), CLASSES, indices, accepted, skipped);
+    ASSERT_TRUE(indices.empty() && accepted.empty());
+    de::perceive::perceiveDefaultClasses(Json_de{"bicycle"}, CLASSES, indices, accepted, skipped);
+    ASSERT_TRUE(indices.empty() && accepted.empty() && skipped.size() == 1);
+    de::perceive::perceiveDefaultClasses(Json_de("person"), CLASSES, indices, accepted, skipped);
+    ASSERT_TRUE(indices.empty() && accepted.empty());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
 bool test_min_conf_range()
 {
     std::cout << "Testing: min_conf range check..." << std::endl;
@@ -190,6 +231,7 @@ int main()
     ok &= test_advert_validates();
     ok &= test_configure_params();
     ok &= test_labels_to_indices();
+    ok &= test_default_classes();
     ok &= test_min_conf_range();
     ok &= test_state_payload();
 

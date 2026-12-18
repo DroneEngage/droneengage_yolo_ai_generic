@@ -599,13 +599,34 @@ bool CPerceive_Main::init()
     m_thermal_thread_exit = false;
     m_thermal_thread = std::thread {[this](){ thermalGovernorThread(); }};
 
+    // GL-0494: optional start-up class list - empty or missing = every
+    // class; a label the model does not know is skipped, not fatal
+    if (jsonConfig.contains("auto_enable_classes"))
+    {
+        std::vector<std::string> skipped;
+        de::perceive::perceiveDefaultClasses(jsonConfig["auto_enable_classes"], m_class_names,
+                                             m_default_class_indices, m_default_classes, skipped);
+        for (const std::string& name : skipped)
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "auto_enable_classes: "
+                      << _INFO_CONSOLE_TEXT << "unknown class '" << name << "' skipped"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+    }
+
     // Optionally auto-enable detection on startup
     if (validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean) &&
         jsonConfig["auto_enable_detection"].get<bool>() == true)
     {
         std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
-        setDetectingLocked(true, Json_de::array());
+        setDetectingLocked(true, m_default_class_indices);
+        m_active_classes = m_default_classes;
         m_default_detecting = true;
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "auto_enable_detection: "
+                  << _INFO_CONSOLE_TEXT
+                  << (m_default_classes.empty() ? std::string("every class")
+                                                : Json_de(m_default_classes).dump())
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
 
     return true;
@@ -799,10 +820,12 @@ void CPerceive_Main::restorePerceiveDefault()
         m_tracking_sink.configure(m_track_config);
         m_backend->loadAllowedClassIndices(Json_de::array());
 
-        setDetectingLocked(m_default_detecting, Json_de::array());
+        // GL-0494: back to the auto_enable_classes default
+        setDetectingLocked(m_default_detecting, m_default_class_indices);
         // DE-0278: the thermal governor returns to its config-file state
         setThermalEnabledLocked(m_config_thermal_enabled);
-        m_active_classes.clear();
+        m_active_classes = m_default_detecting ? m_default_classes
+                                               : std::vector<std::string>();
         m_active_min_conf = m_default_min_conf;
     }
 

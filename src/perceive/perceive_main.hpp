@@ -147,6 +147,9 @@ private:
     de::ai::TrackManagerConfig m_track_config;
     double m_default_min_conf = 0.25;
     bool m_default_detecting = false;
+    // GL-0494: the auto_enable_classes default (empty = every class)
+    Json_de m_default_class_indices = Json_de::array();
+    std::vector<std::string> m_default_classes;
     mutable std::mutex m_perceive_config_mutex;
     bool m_detecting = false;
     std::vector<std::string> m_active_classes;   // empty = every class

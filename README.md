@@ -93,7 +93,8 @@ Key configuration fields include:
 - model path (`model_path`)
 - supported class list (`class_names`)
 - tracking pacing under `advanced_tracking`
-- startup behavior (`auto_enable_detection`)
+- startup behavior (`auto_enable_detection`, and `auto_enable_classes`: the class
+  labels detection starts on; empty = every class)
 
 JSON config files in this project intentionally use C-style comments.
 

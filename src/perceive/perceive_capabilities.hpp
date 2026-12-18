@@ -313,6 +313,53 @@ inline bool perceiveLabelsToIndices (
   return true;
 }
 
+/**
+ * @brief GL-0494: the start-up class list (config auto_enable_classes).
+ *        Unlike perceiveLabelsToIndices it never fails: an unknown or
+ *        non-string entry is skipped and named in skipped, so a typo in
+ *        the config does not stop the module. A label given twice is
+ *        kept once. An empty result means every class.
+ */
+inline void perceiveDefaultClasses (
+    const nlohmann::json& labels,
+    const std::vector<std::string>& class_names,
+    nlohmann::json& indices,
+    std::vector<std::string>& accepted,
+    std::vector<std::string>& skipped)
+{
+  indices = nlohmann::json::array();
+  accepted.clear();
+  skipped.clear();
+  if (!labels.is_array()) return;
+  for (const nlohmann::json& label : labels)
+  {
+    if (!label.is_string())
+    {
+      skipped.push_back(label.dump());
+      continue;
+    }
+    const std::string name = label.get<std::string>();
+    size_t index = class_names.size();
+    for (size_t i = 0; i < class_names.size(); ++i)
+    {
+      if (class_names[i] == name) { index = i; break; }
+    }
+    if (index == class_names.size())
+    {
+      skipped.push_back(name);
+      continue;
+    }
+    bool seen = false;
+    for (const std::string& a : accepted)
+    {
+      if (a == name) { seen = true; break; }
+    }
+    if (seen) continue;
+    accepted.push_back(name);
+    indices.push_back(index);
+  }
+}
+
 }
 }
 

@@ -11,6 +11,10 @@
     "use_unix_socket": true,
     // Auto-enable detection on startup
     "auto_enable_detection": true,
+    // GL-0494: the classes auto-enabled detection starts on (labels from
+    // class_names). Empty or missing = every class. An unknown label is
+    // skipped with a warning. A list from the GCS replaces it at run time.
+    "auto_enable_classes": [],
 
     // Perceiver backend: "onnx" (ONNX Runtime, needs model_path + video devices),
     // "imx500_udp" (IMX500/rpicam-apps detections over UDP, no video/model needed;
