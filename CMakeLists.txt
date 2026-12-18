@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 2)
 set(MINOR_VERSION 0)
-set(BUGFIX_VERSION 4)
+set(BUGFIX_VERSION 5)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -751,6 +751,14 @@ endif() # PERCEIVE_BACKEND_RKNN
     set_target_properties(test_perceive_thermal PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/test"
     )
+
+    foreach(perceive_test test_perceive_capabilities test_perceive_thermal)
+        add_custom_command(TARGET ${perceive_test} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:${perceive_test}>
+                ${CMAKE_BINARY_DIR}/${perceive_test}
+        )
+    endforeach()
 
     message(STATUS "Test binaries will be built in test/ directory")
 endif()
