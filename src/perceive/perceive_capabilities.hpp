@@ -109,11 +109,13 @@ inline nlohmann::json buildPerceiveAdvert (
             {{"configure",
               Json_de::object(
                   {{"desc", "apply a runtime perception override: restrict the "
-                            "reported classes to the given labels and optionally "
-                            "set the confidence gate; an empty classes list "
-                            "pauses reporting (perceive nothing). "
-                            "thermal_enabled and thermal_pause_from tune the "
-                            "thermal governor without a restart (DE-0278, GL-0495)"},
+                            "reported classes to the given labels, optionally "
+                            "set the confidence gate, and optionally pause or "
+                            "resume detection with detecting. Without detecting, "
+                            "an empty classes list pauses reporting (perceive "
+                            "nothing). thermal_enabled and thermal_pause_from "
+                            "tune the thermal governor without a restart "
+                            "(DE-0278, GL-0495)"},
                    {"params",
                     Json_de::object(
                         {{"classes",
@@ -122,9 +124,9 @@ inline nlohmann::json buildPerceiveAdvert (
                                {"items", Json_de::object({{"type", "string"}})},
                                {"optional", true},
                                {"desc", "class labels to report; empty = perceive nothing. "
-                                        "Optional so a thermal-only configure can pass schema "
-                                        "validation; the handler refuses a configure with no "
-                                        "effective field"}})},
+                                        "Optional so a thermal-only or detecting-only "
+                                        "configure can pass schema validation; the handler "
+                                        "refuses a configure with no effective field"}})},
                          {"min_conf",
                           Json_de::object(
                               {{"type", "number"},
@@ -132,6 +134,14 @@ inline nlohmann::json buildPerceiveAdvert (
                                {"max", 1.0},
                                {"optional", true},
                                {"desc", "track confidence gate; absent keeps the current value"}})},
+                         {"detecting",
+                          Json_de::object(
+                              {{"type", "bool"},
+                               {"optional", true},
+                               {"desc", "detection on/off without changing the class "
+                                        "selection; absent keeps the legacy classes "
+                                        "behavior (empty classes pause, non-empty "
+                                        "classes resume)"}})},
                          {"thermal_enabled",
                           Json_de::object(
                               {{"type", "bool"},
@@ -156,9 +166,9 @@ inline nlohmann::json buildPerceiveAdvert (
                    {"timeout_s", 10}})},
              {"restore",
               Json_de::object(
-                  {{"desc", "restore the unit default: every class, the "
-                            "configured confidence gate, the startup "
-                            "detecting state"},
+                  {{"desc", "restore the unit default: the configured class "
+                            "list, confidence gate and startup detecting state; "
+                            "clears the saved runtime state"},
                    {"params",
                     Json_de::object(
                         {{"cam",
@@ -384,6 +394,48 @@ inline void perceiveDefaultClasses (
     accepted.push_back(name);
     indices.push_back(index);
   }
+}
+
+struct PerceiveSavedState
+{
+  bool detecting = false;
+  std::vector<std::string> classes;
+  nlohmann::json indices = nlohmann::json::array();
+  std::vector<std::string> skipped;
+};
+
+inline std::string perceiveEncodeSavedState (
+    const bool detecting,
+    const std::vector<std::string>& classes,
+    unsigned int& detecting_value)
+{
+  detecting_value = detecting ? 1u : 0u;
+  return nlohmann::json(classes).dump();
+}
+
+inline bool perceiveDecodeSavedState (
+    const std::string& encoded_classes,
+    const unsigned int detecting_value,
+    const std::vector<std::string>& class_names,
+    PerceiveSavedState& state)
+{
+  state = PerceiveSavedState();
+  if (detecting_value > 1) return false;
+
+  nlohmann::json labels;
+  try
+  {
+    labels = nlohmann::json::parse(encoded_classes);
+  }
+  catch (const nlohmann::json::exception&)
+  {
+    return false;
+  }
+  if (!labels.is_array()) return false;
+
+  state.detecting = (detecting_value == 1);
+  perceiveDefaultClasses(labels, class_names, state.indices, state.classes, state.skipped);
+  return true;
 }
 
 }

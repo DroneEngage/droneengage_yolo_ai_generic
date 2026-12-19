@@ -94,7 +94,13 @@ Key configuration fields include:
 - supported class list (`class_names`)
 - tracking pacing under `advanced_tracking`
 - startup behavior (`auto_enable_detection`, and `auto_enable_classes`: the class
-  labels detection starts on; empty = every class)
+  labels detection starts on; empty = every class). These are the first-start
+  and `perceive.restore` defaults. A `perceive.configure` that changes the
+  class list or the detecting state saves them in `de_perceive.config.local`,
+  and that saved state wins over the config defaults after a restart. The
+  configure field `detecting:false` pauses detection without dropping
+  `active_classes`; `detecting:true` resumes the same classes.
+  `perceive.restore` clears the saved state.
 - thermal governor under `thermal`: on Android it reads the device thermal
   status and raises `frame_stride` as heat increases. `pause_from` is the
   first status that pauses detection (`4` critical by default, `5` emergency,

@@ -91,12 +91,20 @@ bool test_configure_params()
         filled).empty());
     ASSERT_TRUE(filled.contains("classes") && filled["classes"].is_array());
 
-    // classes is optional so a thermal-only configure passes schema
-    // validation; the action handler still refuses a configure with no
-    // effective field
+    // classes is optional so a thermal-only or detecting-only configure
+    // passes schema validation; the action handler still refuses a
+    // configure with no effective field
     ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"thermal_enabled", false}},
         filled).empty());
     ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"thermal_pause_from", 7}},
+        filled).empty());
+
+    // a detecting-only configure is valid, with or without a class list
+    ASSERT_TRUE(de::comm::capCheckParams(schema, Json_de{{"detecting", false}},
+        filled).empty());
+    ASSERT_TRUE(de::comm::capCheckParams(schema,
+        Json_de{{"classes", {"person"}}, {"detecting", true}}, filled).empty());
+    ASSERT_TRUE(!de::comm::capCheckParams(schema, Json_de{{"detecting", "off"}},
         filled).empty());
 
     // thermal_pause_from deliberately carries no schema min/max: an
@@ -201,6 +209,59 @@ bool test_default_classes()
     return true;
 }
 
+bool test_saved_state_codec()
+{
+    std::cout << "Testing: saved perceive state encode/decode (GL-0498)..." << std::endl;
+
+    de::perceive::PerceiveSavedState state;
+    unsigned int detecting_value = 99;
+
+    // empty selection round-trip
+    std::string encoded = de::perceive::perceiveEncodeSavedState(true, {}, detecting_value);
+    ASSERT_TRUE(detecting_value == 1);
+    ASSERT_TRUE(de::perceive::perceiveDecodeSavedState(encoded, detecting_value, CLASSES, state));
+    ASSERT_TRUE(state.detecting == true);
+    ASSERT_TRUE(state.classes.empty());
+    ASSERT_TRUE(state.indices.empty());
+    ASSERT_TRUE(state.skipped.empty());
+
+    // one class round-trip
+    encoded = de::perceive::perceiveEncodeSavedState(true, {"person"}, detecting_value);
+    ASSERT_TRUE(de::perceive::perceiveDecodeSavedState(encoded, detecting_value, CLASSES, state));
+    ASSERT_TRUE(state.classes.size() == 1 && state.classes[0] == "person");
+    ASSERT_TRUE(state.indices.size() == 1 && state.indices[0].get<size_t>() == 0);
+
+    // many classes keep their order
+    encoded = de::perceive::perceiveEncodeSavedState(true, {"dog", "car", "person"}, detecting_value);
+    ASSERT_TRUE(de::perceive::perceiveDecodeSavedState(encoded, detecting_value, CLASSES, state));
+    ASSERT_TRUE(state.classes.size() == 3);
+    ASSERT_TRUE(state.classes[0] == "dog" && state.classes[1] == "car" && state.classes[2] == "person");
+    ASSERT_TRUE(state.indices[0].get<size_t>() == 2);
+    ASSERT_TRUE(state.indices[1].get<size_t>() == 1);
+    ASSERT_TRUE(state.indices[2].get<size_t>() == 0);
+
+    // unknown labels are skipped without dropping the known labels
+    encoded = de::perceive::perceiveEncodeSavedState(true, {"person", "bicycle", "dog"}, detecting_value);
+    ASSERT_TRUE(de::perceive::perceiveDecodeSavedState(encoded, detecting_value, CLASSES, state));
+    ASSERT_TRUE(state.classes.size() == 2 && state.classes[0] == "person" && state.classes[1] == "dog");
+    ASSERT_TRUE(state.skipped.size() == 1 && state.skipped[0] == "bicycle");
+
+    // detecting off survives the round-trip and keeps the classes
+    encoded = de::perceive::perceiveEncodeSavedState(false, {"dog", "person"}, detecting_value);
+    ASSERT_TRUE(detecting_value == 0);
+    ASSERT_TRUE(de::perceive::perceiveDecodeSavedState(encoded, detecting_value, CLASSES, state));
+    ASSERT_TRUE(state.detecting == false);
+    ASSERT_TRUE(state.classes.size() == 2);
+
+    // malformed or wrong-shape stored text is not a saved state
+    ASSERT_TRUE(!de::perceive::perceiveDecodeSavedState("not-json", 1, CLASSES, state));
+    ASSERT_TRUE(!de::perceive::perceiveDecodeSavedState("\"person\"", 1, CLASSES, state));
+    ASSERT_TRUE(!de::perceive::perceiveDecodeSavedState("[]", 2, CLASSES, state));
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
 bool test_min_conf_range()
 {
     std::cout << "Testing: min_conf range check..." << std::endl;
@@ -246,6 +307,7 @@ int main()
     ok &= test_configure_params();
     ok &= test_labels_to_indices();
     ok &= test_default_classes();
+    ok &= test_saved_state_codec();
     ok &= test_min_conf_range();
     ok &= test_state_payload();
 

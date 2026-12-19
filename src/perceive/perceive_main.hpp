@@ -11,6 +11,7 @@
 #include "../de_common/de_databus/de_common_callback.hpp"
 #include "perceive_facade.hpp"
 #include "perceive_backend.hpp"
+#include "perceive_capabilities.hpp"
 #include "thermal_governor.hpp"
 #include "tracking_sink.hpp"
 #include "../helpers/json_nlohmann.hpp"
@@ -83,10 +84,15 @@ public:
 
 private:
     void publishPerceiveState();
-    bool applyPerceiveOverride(const Json_de& classes, const bool has_min_conf,
-                               const double min_conf, std::string& err);
+    bool applyPerceiveOverride(const bool has_classes, const Json_de& classes,
+                               const bool has_min_conf, const double min_conf,
+                               const bool has_detecting, const bool detecting,
+                               std::string& err);
     void restorePerceiveDefault();
     void setDetectingLocked(const bool detecting, const Json_de& indices);
+    bool readPerceiveSavedState(de::perceive::PerceiveSavedState& state);
+    void savePerceiveStateLocked();
+    void clearPerceiveSavedState();
     Json_de perceiveLiveRecord() const;
 
     // AN-0202: the thermal governor poll loop and the step application
@@ -159,6 +165,7 @@ private:
     mutable std::mutex m_perceive_config_mutex;
     bool m_detecting = false;
     std::vector<std::string> m_active_classes;   // empty = every class
+    Json_de m_active_class_indices = Json_de::array();
     double m_active_min_conf = 0.25;
     CInboundNonceRing m_inbound_nonces;
 

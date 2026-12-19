@@ -3,6 +3,7 @@
 #include "../helpers/colors.hpp"
 #include "../helpers/helpers.hpp"
 #include "../de_common/de_databus/configFile.hpp"
+#include "../de_common/de_databus/localConfigFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
 #include "../de_common/de_libs/overlay_target.hpp"
 #include "../version.hpp"
@@ -624,14 +625,44 @@ bool CPerceive_Main::init()
         }
     }
 
-    // Optionally auto-enable detection on startup
-    if (validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean) &&
-        jsonConfig["auto_enable_detection"].get<bool>() == true)
+    // Optionally auto-enable detection on startup; a saved runtime state wins over it
+    m_default_detecting = validateField(jsonConfig, "auto_enable_detection", nlohmann::json::value_t::boolean)
+        && jsonConfig["auto_enable_detection"].get<bool>() == true;
+
+    Json_de startup_class_indices = m_default_class_indices;
+    std::vector<std::string> startup_classes = m_default_classes;
+    bool startup_detecting = m_default_detecting;
+
+    de::perceive::PerceiveSavedState saved_state;
+    const bool has_saved_state = readPerceiveSavedState(saved_state);
+    if (has_saved_state)
+    {
+        startup_detecting = saved_state.detecting;
+        startup_classes = saved_state.classes;
+        startup_class_indices = saved_state.indices;
+    }
+
     {
         std::lock_guard<std::mutex> lock(m_perceive_config_mutex);
-        setDetectingLocked(true, m_default_class_indices);
-        m_active_classes = m_default_classes;
-        m_default_detecting = true;
+        if (startup_detecting)
+        {
+            setDetectingLocked(true, startup_class_indices);
+        }
+        m_active_classes = startup_classes;
+        m_active_class_indices = startup_class_indices;
+    }
+
+    if (has_saved_state)
+    {
+        std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "saved perceive state: "
+                  << _INFO_CONSOLE_TEXT << (startup_detecting ? "detecting" : "not detecting")
+                  << " classes "
+                  << (startup_classes.empty() ? std::string("every class")
+                                              : Json_de(startup_classes).dump())
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    else if (m_default_detecting)
+    {
         std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "auto_enable_detection: "
                   << _INFO_CONSOLE_TEXT
                   << (m_default_classes.empty() ? std::string("every class")
@@ -743,13 +774,78 @@ void CPerceive_Main::setDetectingLocked(const bool detecting, const Json_de& ind
     m_detecting = detecting;
 }
 
+bool CPerceive_Main::readPerceiveSavedState(de::perceive::PerceiveSavedState& state)
+{
+    de::CLocalConfigFile& local_config_file = de::CLocalConfigFile::getInstance();
+    const Json_de& local_config = local_config_file.GetConfigJSON();
+    if (!local_config.contains("perceive_detecting")) return false;
+
+    if (!local_config["perceive_detecting"].is_number_integer()
+        || !local_config.contains("perceive_classes")
+        || !local_config["perceive_classes"].is_string())
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "saved perceive state ignored: "
+                  << _INFO_CONSOLE_TEXT << "bad local field types"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+
+    const unsigned int detecting_value = local_config["perceive_detecting"].get<unsigned int>();
+    if (!de::perceive::perceiveDecodeSavedState(
+            local_config["perceive_classes"].get<std::string>(),
+            detecting_value,
+            m_class_names,
+            state))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "saved perceive state ignored: "
+                  << _INFO_CONSOLE_TEXT << "bad encoded class list"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
+
+    for (const std::string& name : state.skipped)
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "saved perceive state: "
+                  << _INFO_CONSOLE_TEXT << "unknown class '" << name << "' skipped"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    return true;
+}
+
+void CPerceive_Main::savePerceiveStateLocked()
+{
+    unsigned int detecting_value = 0;
+    const std::string encoded_classes = de::perceive::perceiveEncodeSavedState(
+        m_detecting, m_active_classes, detecting_value);
+
+    de::CLocalConfigFile& local_config_file = de::CLocalConfigFile::getInstance();
+    local_config_file.addStringField("perceive_classes", encoded_classes.c_str());
+    local_config_file.addNumericField("perceive_detecting", static_cast<u_int32_t>(detecting_value));
+    local_config_file.apply();
+}
+
+void CPerceive_Main::clearPerceiveSavedState()
+{
+    de::CLocalConfigFile& local_config_file = de::CLocalConfigFile::getInstance();
+    const Json_de& local_config = local_config_file.GetConfigJSON();
+    const bool had_saved_state = local_config.contains("perceive_detecting")
+        || local_config.contains("perceive_classes");
+    if (!had_saved_state) return;
+
+    local_config_file.removeFieldByName("perceive_classes");
+    local_config_file.removeFieldByName("perceive_detecting");
+    local_config_file.apply();
+}
+
 /**
  * MP-0215: apply a perceive.configure payload. `classes` is the wire
  * label array (already schema-validated on the invoke path, raw on the
- * event path): an empty list pauses reporting — "perceive nothing" —
- * while a non-empty list restricts the backend filter and runs
- * detection. min_conf is applied to the track gate only when present
- * and must lie in [0,1]. It gates the track stage, hence the 6546
+ * event path): without an explicit detecting value an empty list pauses
+ * reporting — "perceive nothing" — while a non-empty list restricts the
+ * backend filter and runs detection. An explicit detecting value decides
+ * the running state instead and leaves the selection unchanged when no
+ * classes are given. min_conf is applied to the track gate only when
+ * present and must lie in [0,1]. It gates the track stage, hence the 6546
  * observations; it is not pushed into the backend, whose own fixed
  * detection floor (confidenceFloor()) still drops lower scores first,
  * and the display-only de_camera overlay is not gated by it.
@@ -757,11 +853,14 @@ void CPerceive_Main::setDetectingLocked(const bool detecting, const Json_de& ind
  * m_perceive_config_mutex; the backend filter update itself is guarded
  * inside each backend (the bus thread writes while inference reads).
  */
-bool CPerceive_Main::applyPerceiveOverride(const Json_de& classes, const bool has_min_conf,
-                                           const double min_conf, std::string& err)
+bool CPerceive_Main::applyPerceiveOverride(const bool has_classes, const Json_de& classes,
+                                           const bool has_min_conf, const double min_conf,
+                                           const bool has_detecting, const bool detecting,
+                                           std::string& err)
 {
     Json_de indices;
-    if (!de::perceive::perceiveLabelsToIndices(classes, m_class_names, indices, err))
+    if (has_classes
+        && !de::perceive::perceiveLabelsToIndices(classes, m_class_names, indices, err))
     {
         return false;
     }
@@ -798,16 +897,24 @@ bool CPerceive_Main::applyPerceiveOverride(const Json_de& classes, const bool ha
             }
         }
 
-        if (indices.empty())
+        const std::vector<std::string> new_active_classes = has_classes
+            ? classes.get<std::vector<std::string>>()
+            : m_active_classes;
+        const Json_de new_class_indices = has_classes ? indices : m_active_class_indices;
+        bool new_detecting = m_detecting;
+        if (has_detecting)
         {
-            setDetectingLocked(false, indices);
-            m_active_classes.clear();
+            new_detecting = detecting;
         }
-        else
+        else if (has_classes)
         {
-            setDetectingLocked(true, indices);
-            m_active_classes = classes.get<std::vector<std::string>>();
+            new_detecting = !indices.empty();
         }
+
+        setDetectingLocked(new_detecting, new_class_indices);
+        m_active_classes = new_active_classes;
+        m_active_class_indices = new_class_indices;
+        savePerceiveStateLocked();
     }
 
     publishPerceiveState();
@@ -835,9 +942,10 @@ void CPerceive_Main::restorePerceiveDefault()
         // DE-0278/GL-0495: the thermal governor returns to its config-file state
         setThermalPauseFromLocked(m_config_thermal_pause_from);
         setThermalEnabledLocked(m_config_thermal_enabled);
-        m_active_classes = m_default_detecting ? m_default_classes
-                                               : std::vector<std::string>();
+        m_active_classes = m_default_classes;
+        m_active_class_indices = m_default_class_indices;
         m_active_min_conf = m_default_min_conf;
+        clearPerceiveSavedState();
     }
 
     publishPerceiveState();
@@ -889,20 +997,24 @@ Json_de CPerceive_Main::onCapabilityInvoke(const std::string& id, const std::str
         // DE-0278/GL-0495: thermal fields tune the governor; a thermal-only
         // configure leaves the class/stride record alone
         const bool has_classes = params.contains("classes") && params["classes"].is_array();
+        const bool has_detecting = params.contains("detecting") && params["detecting"].is_boolean();
         const bool has_thermal_enabled = params.contains("thermal_enabled")
             && params["thermal_enabled"].is_boolean();
         const bool has_thermal_pause_from = params.contains("thermal_pause_from")
             && params["thermal_pause_from"].is_number();
-        if (!has_classes && !has_thermal_enabled && !has_thermal_pause_from)
+        if (!has_classes && !has_detecting && !has_thermal_enabled && !has_thermal_pause_from)
         {
-            err = "perceive.configure needs a classes array and/or a thermal field";
+            err = "perceive.configure needs a classes array, detecting and/or a thermal field";
             return Json_de::object();
         }
 
-        if (has_classes
-            && !applyPerceiveOverride(params["classes"],
+        if ((has_classes || has_detecting)
+            && !applyPerceiveOverride(has_classes,
+                                      has_classes ? params["classes"] : Json_de::array(),
                                       params.contains("min_conf") && params["min_conf"].is_number(),
                                       params.value("min_conf", 0.0),
+                                      has_detecting,
+                                      has_detecting && params["detecting"].get<bool>(),
                                       err))
         {
             return Json_de::object();
@@ -976,15 +1088,16 @@ void CPerceive_Main::onEventCommand(const Json_de& cmd)
     }
 
     const bool has_classes = payload.contains("classes") && payload["classes"].is_array();
+    const bool has_detecting = payload.contains("detecting") && payload["detecting"].is_boolean();
     const bool has_thermal_enabled = payload.contains("thermal_enabled")
         && payload["thermal_enabled"].is_boolean();
     const bool has_thermal_pause_from = payload.contains("thermal_pause_from")
         && payload["thermal_pause_from"].is_number();
 
-    if (!has_classes && !has_thermal_enabled && !has_thermal_pause_from)
+    if (!has_classes && !has_detecting && !has_thermal_enabled && !has_thermal_pause_from)
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "perceive.configure event ignored: "
-                  << "payload has no classes array or thermal field"
+                  << "payload has no classes array, detecting or thermal field"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return;
     }
@@ -999,12 +1112,17 @@ void CPerceive_Main::onEventCommand(const Json_de& cmd)
     {
         setThermalPauseFrom(payload["thermal_pause_from"].get<int>());
     }
-    if (!has_classes) return;
+    if (!has_classes && !has_detecting) return;
 
     const bool has_min_conf = payload.contains("min_conf") && payload["min_conf"].is_number();
     std::string err;
-    if (!applyPerceiveOverride(payload["classes"], has_min_conf,
-                               has_min_conf ? payload["min_conf"].get<double>() : 0.0, err))
+    if (!applyPerceiveOverride(has_classes,
+                               has_classes ? payload["classes"] : Json_de::array(),
+                               has_min_conf,
+                               has_min_conf ? payload["min_conf"].get<double>() : 0.0,
+                               has_detecting,
+                               has_detecting && payload["detecting"].get<bool>(),
+                               err))
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "perceive.configure event rejected: "
                   << _INFO_CONSOLE_TEXT << err << _NORMAL_CONSOLE_TEXT_ << std::endl;

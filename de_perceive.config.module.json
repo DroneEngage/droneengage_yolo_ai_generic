@@ -9,11 +9,15 @@
     "s2s_udp_listening_port": "60055", 
     "s2s_udp_packet_size": "8192",
     "use_unix_socket": true,
-    // Auto-enable detection on startup
+    // Auto-enable detection on startup when no runtime state is saved.
+    // A perceive.configure that changes the class list or detecting state is
+    // saved in de_perceive.config.local as perceive_classes/perceive_detecting
+    // and wins over these two defaults at the next start. perceive.restore
+    // clears the saved state and applies these defaults again.
     "auto_enable_detection": true,
     // GL-0494: the classes auto-enabled detection starts on (labels from
     // class_names). Empty or missing = every class. An unknown label is
-    // skipped with a warning. A list from the GCS replaces it at run time.
+    // skipped with a warning.
     "auto_enable_classes": [],
 
     // Perceiver backend: "onnx" (ONNX Runtime, needs model_path + video devices),
